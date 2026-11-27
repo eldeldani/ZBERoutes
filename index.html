@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Rutas evitando puntos</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+html,body{height:100%;margin:0;font-family:system-ui,sans-serif}
+#map{position:absolute;top:0;left:0;right:0;bottom:215px}
+#panel{position:absolute;left:0;right:0;bottom:0;height:215px;overflow:auto;box-sizing:border-box;padding:8px 12px calc(8px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #ccc;font-size:15px}
+button,input{font-size:15px;padding:8px;margin:3px 3px 3px 0;box-sizing:border-box}
+input[type=password]{width:100%}
+input[type=number]{width:70px}
+button{border:0;border-radius:8px;background:#1a73e8;color:#fff}
+button.sec{background:#e8eaed;color:#222}
+#msg{margin:4px 0;font-weight:600}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+  <input id="key" type="password" placeholder="Clave de OpenRouteService">
+  <div><input id="kml" type="file" accept=".kml,.xml"> <span id="count"></span></div>
+  <div>Radio a evitar (m): <input id="rad" type="number" value="40" min="10" max="500"></div>
+  <div>
+    <button id="calc">Calcular ruta</button>
+    <button id="loc" class="sec">Mi ubicación = A</button>
+    <button id="gpx" class="sec">Descargar GPX</button>
+    <button id="reset" class="sec">Borrar A/B</button>
+  </div>
+  <div id="msg">Toca el mapa para marcar el origen (A)</div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const ls = {
+  get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }
+};
+const say = t => { $('msg').textContent = t; };
+
+let pts = [];            // [lat, lon] de los puntos a evitar
+try { pts = JSON.parse(ls.get('pts') || '[]'); } catch (e) { pts = []; }
+$('key').value = ls.get('key') || '';
+$('key').onchange = e => ls.set('key', e.target.value.trim());
+
+const map = L.map('map').setView([40.4, -3.7], 6);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '© OpenStreetMap'
+}).addTo(map);
+const avoidLayer = L.layerGroup().addTo(map);
+const routeLayer = L.layerGroup().addTo(map);
+let A = null, B = null, mA = null, mB = null, lastRoute = null;
+
+function drawPts(fit) {
+  avoidLayer.clearLayers();
+  pts.forEach(p => L.circleMarker(p, { radius: 5, color: '#d93025', weight: 2, fillOpacity: .6 }).addTo(avoidLayer));
+  $('count').textContent = pts.length + ' puntos a evitar';
+  if (fit && pts.length) map.fitBounds(L.latLngBounds(pts), { maxZoom: 12 });
+}
+drawPts(true);
+
+// Cargar KML exportado de Google My Maps
+$('kml').onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const x = new DOMParser().parseFromString(await f.text(), 'text/xml');
+  pts = [...x.getElementsByTagName('Placemark')].map(p => {
+    const c = p.getElementsByTagName('coordinates')[0];
+    if (!c) return null;
+    const [lo, la] = c.textContent.trim().split(/\s+/)[0].split(',').map(Number);
+    return (isNaN(lo) || isNaN(la)) ? null : [la, lo];
+  }).filter(Boolean);
+  ls.set('pts', JSON.stringify(pts));
+  drawPts(true);
+  say(pts.length ? 'Puntos cargados. Marca A y B.' : 'No encontré puntos en ese KML');
+};
+
+function mark(which, ll) {
+  if (which === 'A') { A = ll; if (mA) mA.remove(); mA = L.marker(ll).addTo(map).bindTooltip('A', { permanent: true }); }
+  else { B = ll; if (mB) mB.remove(); mB = L.marker(ll).addTo(map).bindTooltip('B', { permanent: true }); }
+}
+map.on('click', e => {
+  if (!A) { mark('A', e.latlng); say('Ahora toca el destino (B)'); }
+  else if (!B) { mark('B', e.latlng); say('Listo: pulsa Calcular ruta'); }
+});
+$('loc').onclick = () => {
+  navigator.geolocation.getCurrentPosition(
+    p => { mark('A', L.latLng(p.coords.latitude, p.coords.longitude)); map.setView(A, 13); say('A = tu ubicación. Toca el destino (B)'); },
+    () => say('No pude obtener tu ubicación')
+  );
+};
+$('reset').onclick = () => {
+  A = B = lastRoute = null;
+  if (mA) mA.remove(); if (mB) mB.remove();
+  routeLayer.clearLayers();
+  say('Toca el mapa para marcar el origen (A)');
+};
+
+// Cada punto -> cuadrado pequeño que ORS debe esquivar
+function squares(r) {
+  return pts.map(([la, lo]) => {
+    const dy = r / 111320, dx = r / (111320 * Math.cos(la * Math.PI / 180));
+    return [[[lo - dx, la - dy], [lo + dx, la - dy], [lo + dx, la + dy], [lo - dx, la + dy], [lo - dx, la - dy]]];
+  });
+}
+
+$('calc').onclick = async () => {
+  if (!A || !B) return say('Marca primero A y B en el mapa');
+  const key = $('key').value.trim();
+  if (!key) return say('Falta la clave de OpenRouteService');
+  ls.set('key', key);
+  say('Calculando…');
+  const body = { coordinates: [[A.lng, A.lat], [B.lng, B.lat]] };
+  if (pts.length) body.options = { avoid_polygons: { type: 'MultiPolygon', coordinates: squares(+$('rad').value || 40) } };
+  try {
+    const r = await fetch('https://api.openrouteservice.org/v2/directions/driving-car/geojson', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': key },
+      body: JSON.stringify(body)
+    });
+    const j = await r.json();
+    if (!r.ok) {
+      const m = j.error && (j.error.message || j.error);
+      throw new Error(typeof m === 'string' ? m : JSON.stringify(m || r.status));
+    }
+    lastRoute = j.features[0];
+    routeLayer.clearLayers();
+    const g = L.geoJSON(lastRoute, { style: { color: '#1a73e8', weight: 6 } }).addTo(routeLayer);
+    map.fitBounds(g.getBounds());
+    const s = lastRoute.properties.summary;
+    say((s.distance / 1000).toFixed(1) + ' km · ' + Math.round(s.duration / 60) + ' min');
+  } catch (e) { say('Error: ' + e.message); }
+};
+
+// Exportar la ruta para abrirla en OsmAnd u Organic Maps
+$('gpx').onclick = () => {
+  if (!lastRoute) return say('Calcula una ruta primero');
+  const t = lastRoute.geometry.coordinates.map(c => '<trkpt lat="' + c[1] + '" lon="' + c[0] + '"/>').join('');
+  const gpx = '<?xml version="1.0"?><gpx version="1.1" creator="rutas"><trk><name>Ruta</name><trkseg>' + t + '</trkseg></trk></gpx>';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([gpx], { type: 'application/gpx+xml' }));
+  a.download = 'ruta.gpx';
+  a.click();
+};
+</script>
+</body>
+</html>
