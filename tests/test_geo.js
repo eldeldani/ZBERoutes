@@ -1,0 +1,65 @@
+const fs = require('fs'), assert = require('assert');
+const G = new Function(fs.readFileSync(__dirname + '/.build/geo.js', 'utf8') + '; return { hav, squares, buildRoute, project, evalFix, fmt, sayDist };')();
+const { hav, squares, buildRoute, evalFix, fmt, sayDist } = G;
+
+// Ruta sintética (formato ORS geojson): 2 km hacia el este, giro, 1 km hacia el norte. Puntos cada ~50 m.
+const lat0 = 41.39, lon0 = 2.17, mx = 1 / (111320 * Math.cos(lat0 * Math.PI / 180)), my = 1 / 111320;
+const coords = [];
+for (let m = 0; m <= 2000; m += 50) coords.push([lon0 + m * mx, lat0]);
+for (let m = 50; m <= 1000; m += 50) coords.push([lon0 + 2000 * mx, lat0 + m * my]);
+const iTurn = 40, iEnd = coords.length - 1;
+const f = { geometry: { coordinates: coords }, properties: { summary: { distance: 3000, duration: 360 }, segments: [{ steps: [
+  { type: 11, instruction: 'Dirígete al este por Calle A', way_points: [0, iTurn] },
+  { type: 0, instruction: 'Gira a la izquierda en Calle B', way_points: [iTurn, iEnd] },
+  { type: 10, instruction: 'Has llegado a tu destino', way_points: [iEnd, iEnd] }] }] } };
+const rt = buildRoute(f);
+const at = (m, off = 0) => m <= 2000 ? [lat0 + off * my, lon0 + m * mx] : [lat0 + (m - 2000) * my, lon0 + 2000 * mx + off * mx];
+
+// 1) Longitud acumulada ~ 3000 m
+assert(Math.abs(rt.total - 3000) < 15, 'total ' + rt.total);
+
+// 2) Al principio: próxima maniobra = giro (índice 1), a ~2000 m
+let e = evalFix(rt, ...at(10), 8);
+assert(!e.off && e.si === 1 && Math.abs(e.stepDist - 1990) < 15, JSON.stringify(e));
+
+// 3) A 300 m del giro, avanzando: distancia al giro ~300, queda ~1300 m
+e = evalFix(rt, ...at(1700), 8); rt.last = e.i;
+assert(!e.off && e.si === 1 && Math.abs(e.stepDist - 300) < 15 && Math.abs(e.left - 1300) < 15, JSON.stringify(e));
+
+// 4) Pasado el giro: la próxima maniobra es la llegada (índice 2)
+e = evalFix(rt, ...at(2100), 8); rt.last = e.i;
+assert(!e.off && e.si === 2 && Math.abs(e.stepDist - 900) < 15, JSON.stringify(e));
+
+// 5) Desvío de 30 m (dentro del margen de 45 m): sigue en ruta; de 100 m: fuera de ruta
+assert(!evalFix(rt, ...at(500, 30), 8).off);
+assert(evalFix(rt, ...at(500, 100), 8).off);
+
+// 6) Con mala precisión GPS (40 m) el margen sube a 80 m: 60 m de desvío no cuenta como salirse
+assert(!evalFix(rt, ...at(500, 60), 40).off);
+
+// 7) Recuperación en ventana ancha: si el último índice quedó lejos, vuelve a encajar en la ruta
+rt.last = 0; e = evalFix(rt, ...at(2600), 8);
+assert(!e.off && Math.abs(e.along - 2600) < 15, JSON.stringify(e));
+
+// 8) Llegada: a 20 m del final queda < 35 m
+e = evalFix(rt, ...at(2980), 8);
+assert(e.left < 35, JSON.stringify(e));
+
+// 9) Simulación completa a ~14 m/s con ruido GPS de ±10 m: nunca "fuera de ruta" y el avance es monótono
+rt.last = 0; let prev = -1, offs = 0;
+for (let m = 0; m <= 3000; m += 14) {
+  const [la, lo] = at(m, (Math.random() - .5) * 20);
+  const r = evalFix(rt, la, lo, 10); if (r.off) offs++; else { rt.last = r.i; assert(r.along >= prev - 25, 'retrocede'); prev = r.along; }
+}
+assert.strictEqual(offs, 0, 'falsos fuera de ruta: ' + offs);
+
+// 10) Formatos
+assert.strictEqual(fmt(8), 'Ahora'); assert.strictEqual(fmt(240), '240 m'); assert.strictEqual(fmt(1850), '1,9 km');
+assert.strictEqual(sayDist(63), '60 metros'); assert.strictEqual(sayDist(263), '250 metros'); assert.strictEqual(sayDist(1500), '1,5 kilómetros');
+
+// 11) Cuadrados a evitar: 131 puntos -> 131 polígonos cerrados de 5 vértices, ~80 m de lado con radio 40
+const sq = squares([[41.39, 2.17]], 40)[0][0];
+assert.strictEqual(sq.length, 5); assert.deepStrictEqual(sq[0], sq[4]);
+const side = hav([sq[0][1], sq[0][0]], [sq[1][1], sq[1][0]]); assert(Math.abs(side - 80) < 1, 'lado ' + side);
+
+console.log('TODOS LOS TESTS DE NAVEGACIÓN OK');

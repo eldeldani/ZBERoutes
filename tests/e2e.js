@@ -1,0 +1,464 @@
+const { chromium } = require('playwright');
+const fs = require('fs'), assert = require('assert');
+const REPO = require('path').resolve(__dirname, '..');
+const BUILD = __dirname + '/.build'; fs.mkdirSync(BUILD, { recursive: true });
+const ORIGIN = 'https://eldeldani.github.io';
+const KMLNAME = fs.readdirSync(REPO + '/maps').find(n => /\.kml$/i.test(n));
+const kml = fs.readFileSync(REPO + '/maps/' + KMLNAME);
+const firstPt = kml.toString().match(/<coordinates>\s*([-\d.]+),([-\d.]+)/);
+const START = { lon: +firstPt[1], lat: +firstPt[2] };   // origen pegado a una cámara real del KML
+const KEY = 'CLAVE_DE_PRUEBA';
+const LONGURL = 'https://www.google.com/maps/dir/Sagrada+Fam%C3%ADlia/Pla%C3%A7a+de+Catalunya/@41.39,2.17,14z/data=!4m2!4m1!3e0';
+
+const LSTUB = `(function(){
+  const chain = () => { const o = {}; ['addTo','bindTooltip','fitBounds','panTo','invalidateSize','clearLayers','on','setStyle','closePopup','setContent','openOn','setLatLng'].forEach(k => o[k] = function(){ return o; }); return o; };
+  const L = {}; window.__views = []; window.__h = {}; window.__markers = []; window.__popups = 0;
+  L.latLng = (a, b) => ({ lat: a, lng: b });
+  L.latLngBounds = () => ({});
+  L.divIcon = o => o;
+  L.tileLayer = chain; L.layerGroup = chain; L.circleMarker = chain; L.geoJSON = () => { const o = chain(); o.getBounds = () => ({}); return o; };
+  L.popup = () => { window.__popups++; return chain(); };
+  L.control = { zoom: chain };
+  L.circle = () => { const o = chain(); o.setLatLng = () => o; o.setRadius = () => o; o.remove = () => {}; return o; };
+  L.map = () => { const m = chain(); m.getCenter = () => ({ lat: 41.39, lng: 2.17 });
+    m.setView = (ll, z) => { window.__views.push([ll, z]); return m; };
+    m.on = (ev, fn) => { window.__h[ev] = fn; return m; }; return m; };
+  L.marker = (ll, opts) => { const el = document.createElement('div'); el.innerHTML = '<div class="mer"><svg><path class="hd"></path></svg></div>';
+    const o = chain(); o.iconClass = opts && opts.icon && opts.icon.className; o.isMe = o.iconClass === 'me-icon'; o.isFav = o.iconClass === 'fav-icon';
+    o._ll = ll; o.getLatLng = () => o._ll; o.setLatLng = l => { o._ll = l; return o; };
+    o.remove = () => { o.removed = true; }; o.getElement = () => el;
+    const on = o.on; o.on = (ev, fn) => { o['_' + ev] = fn; return o; };
+    window.__markers.push(o); return o; };
+  window.L = L;
+})();`;
+const INIT = `
+  window.__spoken = []; window.__off = 0; const _n = Date.now.bind(Date); Date.now = () => _n() + window.__off;
+  Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: function (t) { this.text = t; }, configurable: true });
+  Object.defineProperty(window, 'speechSynthesis', { value: { speak: u => window.__spoken.push(u.text), cancel: () => {} }, configurable: true });
+  let cb = null; window.__watching = false;
+  Object.defineProperty(navigator, 'geolocation', { configurable: true, value: {
+    watchPosition: s => { cb = s; window.__watching = true; return 7; },
+    clearWatch: () => { cb = null; window.__watching = false; },
+    getCurrentPosition: s => s({ coords: { latitude: ${START.lat}, longitude: ${START.lon} } }) } });
+  window.__emit = (la, lo, acc, h, sp) => cb && cb({ coords: { latitude: la, longitude: lo, accuracy: acc, heading: h, speed: sp } });
+`;
+
+function orsRoute(from) {
+  const [lo0, la0] = from, mx = 1 / (111320 * Math.cos(la0 * Math.PI / 180)), my = 1 / 111320, c = [];
+  for (let m = 0; m <= 2000; m += 50) c.push([lo0 + m * mx, la0]);
+  for (let m = 50; m <= 1000; m += 50) c.push([lo0 + 2000 * mx, la0 + m * my]);
+  const iT = 40, iE = c.length - 1;
+  return { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: c },
+    properties: { summary: { distance: 3000, duration: 360 }, segments: [{ steps: [
+      { type: 11, instruction: 'Dirígete al este por Carrer A', way_points: [0, iT] },
+      { type: 0, instruction: 'Gira a la izquierda en Carrer B', way_points: [iT, iE] },
+      { type: 10, instruction: 'Has llegado a tu destino', way_points: [iE, iE] }] }] } }] };
+}
+const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.PI / 180)), my = 1 / 111320;
+  return m <= 2000 ? [START.lat + off * my, START.lon + m * mx] : [START.lat + (m - 2000) * my, START.lon + 2000 * mx + off * mx]; };
+
+(async () => {
+  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 780 }, acceptDownloads: true });
+  const page = await ctx.newPage();
+  const resolverReqs = [], errors = [], reqs = [], acReqs = [], searchReqs = [];
+  page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+  page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  await page.addInitScript(INIT);
+  const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization,content-type', 'access-control-allow-methods': 'GET,POST,OPTIONS' };
+  await ctx.route('**/*', async route => {
+    const rq = route.request(), u = new URL(rq.url());
+    if (rq.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    if (u.host === 'eldeldani.github.io') {
+      const rel = decodeURIComponent(u.pathname.replace('/ZBERoutes/', '')) || 'index.html';
+      const f = REPO + '/' + rel;
+      if (u.pathname.startsWith('/ZBERoutes/') && fs.existsSync(f) && fs.statSync(f).isFile()) {
+        const type = { html: 'text/html', json: 'application/json', png: 'image/png', kml: 'application/vnd.google-earth.kml+xml' }[rel.split('.').pop()] || 'application/octet-stream';
+        return route.fulfill({ contentType: type, body: fs.readFileSync(f) });
+      }
+    }
+    if (u.host === 'resolver.test') {
+      resolverReqs.push(u.searchParams.get('u'));
+      if (/FALLA/.test(u.searchParams.get('u'))) return route.fulfill({ status: 502, headers: CORS, json: { error: 'Google respondió 404' } });
+      return route.fulfill({ headers: CORS, json: { url: LONGURL } });
+    }
+    if (u.host === 'api.github.com') return route.fulfill({ headers: CORS, json: [{ name: KMLNAME }, { name: 'README.md' }] });
+    if (u.host === 'cdnjs.cloudflare.com') {
+      if (u.pathname.includes('leaflet.min.js')) return route.fulfill({ contentType: 'text/javascript', body: LSTUB });
+      if (u.pathname.includes('jszip')) return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(require.resolve('jszip/dist/jszip.min.js', { paths: [process.env.JSZIP_DIR || '/opt/npm-tools/node_modules', __dirname] })) });
+      return route.fulfill({ contentType: 'text/css', body: '' });
+    }
+    if (u.host === 'api.heigit.org') {
+      if (u.pathname.startsWith('/pelias/v1/autocomplete')) {
+        const t = u.searchParams.get('text'); acReqs.push(t);
+        if (t === 'pla') await new Promise(r => setTimeout(r, 900));
+        return route.fulfill({ headers: CORS, json: { features: [1, 2, 3].map(i => ({ geometry: { coordinates: [2.17 + i / 100, 41.38] }, properties: { label: t + ' — resultado ' + i } })) } });
+      }
+      if (u.pathname.startsWith('/pelias/v1/search')) { const t = u.searchParams.get('text'); searchReqs.push(t);
+        if (/^Sagrada/.test(t)) return route.fulfill({ headers: CORS, json: { features: [{ geometry: { coordinates: [2.1744, 41.4036] }, properties: { label: 'Sagrada Família, Barcelona' } }] } });
+        if (/^Nadaquever/.test(t)) return route.fulfill({ headers: CORS, json: { features: [] } });
+        return route.fulfill({ headers: CORS, json: { features: [{ geometry: { coordinates: [2.17, 41.387] }, properties: { label: 'Plaça de Catalunya, Barcelona' } }] } }); }
+      const b = rq.postDataJSON(), polys = b.options ? b.options.avoid_polygons.coordinates.length : 0;
+      reqs.push({ auth: rq.headers()['authorization'], polys, instr: b.instructions, lang: b.language, from: b.coordinates[0], url: u.pathname });
+      const fromStart = Math.abs(b.coordinates[0][0] - START.lon) < 1e-7 && Math.abs(b.coordinates[0][1] - START.lat) < 1e-7;
+      if (polys === 131 && fromStart) return route.fulfill({ status: 404, headers: CORS, json: { error: { code: 2010, message: 'Could not find routable point' } } });
+      return route.fulfill({ headers: CORS, json: orsRoute(b.coordinates[0]) });
+    }
+    return route.fulfill({ status: 204, body: '' });
+  });
+
+  const txt = id => page.$eval('#' + id, e => e.textContent);
+  const val = id => page.inputValue('#' + id);
+  const spoken = () => page.evaluate(() => window.__spoken.slice());
+  const emit = (la, lo, acc = 8, h = 90, sp = 13) => page.evaluate(a => window.__emit(...a), [la, lo, acc, h, sp]);
+  const nav = () => page.evaluate(() => document.body.classList.contains('nav'));
+  const sheetOpen = () => page.$eval('#sheet', e => !e.hidden);
+  const sugg = () => page.$$eval('#sug .lb', bs => bs.map(b => b.textContent));
+  const favNames = () => page.$$eval('#favlist .nm', ns => ns.map(n => n.textContent));
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('favs') || '[]'));
+  const mapClick = (lat, lng) => page.evaluate(a => window.__h.click({ latlng: { lat: a[0], lng: a[1] } }), [lat, lng]);
+  const settle = () => page.waitForTimeout(250);
+
+  await page.goto(ORIGIN + '/ZBERoutes/');
+  await page.waitForFunction(() => /Mapas cargados/.test(document.getElementById('msg').textContent), null, { timeout: 8000 });
+  const count = await txt('count');
+  console.log('1) KML desde maps/ vía API de GitHub:', count, '|', await txt('msg'));
+  assert(/131 puntos/.test(count), count);
+  assert(/Añade tu clave/.test(await txt('msg')), 'sin clave avisa');
+  const manifest = await page.evaluate(async () => (await (await fetch('manifest.json')).json()).display);
+  assert.strictEqual(manifest, 'standalone');
+
+  // Toques en el mapa sin campo activo: primero A, luego B; después se borran con la ✕
+  await mapClick(41.4, 2.15); assert.strictEqual(await val('qa'), 'Punto del mapa'); assert.strictEqual(await txt('msg'), 'Ahora toca el destino (B)');
+  await mapClick(41.42, 2.19); assert.strictEqual(await val('qb'), 'Punto del mapa'); assert.strictEqual(await txt('msg'), 'Listo: pulsa Navegar o Ver ruta');
+  await page.click('#xa'); await page.click('#xb');
+  assert.strictEqual(await val('qa'), ''); assert.strictEqual(await val('qb'), '');
+  console.log('1b) Toques en el mapa y botones ✕: OK');
+
+  await page.click('#cfg'); assert(await sheetOpen());
+  await page.fill('#key', KEY); await page.dispatchEvent('#key', 'change'); await page.click('#sheet-x');
+  assert(!(await sheetOpen()));
+  await page.fill('#qb', 'Plaça de Catalunya'); await page.press('#qb', 'Enter');
+  await page.waitForFunction(() => /Destino fijado/.test(document.getElementById('msg').textContent));
+  console.log('2) Dirección de destino (Enter):', await val('qb'));
+  assert.deepStrictEqual(searchReqs, ['Plaça de Catalunya']);
+
+  // --- Autocompletado ---
+  acReqs.length = 0;
+  await page.fill('#qa', ''); await page.type('#qa', 'pl', { delay: 40 }); await page.waitForTimeout(600);
+  assert.strictEqual(acReqs.length, 0, 'con 2 letras no consulta');
+  await page.type('#qa', 'a', { delay: 40 }); await page.waitForTimeout(500);       // 'pla' sale y tarda 900 ms
+  await page.type('#qa', 'ça', { delay: 40 });                                      // sigues escribiendo
+  await page.waitForFunction(() => document.querySelector('#sug button'), null, { timeout: 4000 });
+  await page.waitForTimeout(1200);                                                  // llega la respuesta vieja
+  console.log('2b) Autocompletado, peticiones:', JSON.stringify(acReqs), '| sugerencias:', JSON.stringify(await sugg()));
+  assert.deepStrictEqual(acReqs, ['pla', 'plaça'], 'una por pausa al teclear, no una por letra');
+  assert.deepStrictEqual(await sugg(), ['plaça — resultado 1', 'plaça — resultado 2', 'plaça — resultado 3'], 'solo se ven las del texto actual');
+  await page.fill('#qa', ''); await page.type('#qa', 'plaça', { delay: 20 }); await page.waitForTimeout(700);
+  assert.strictEqual(acReqs.length, 2, 'la misma búsqueda sale de la caché');
+  await page.click('#sug button:nth-child(2)');
+  assert.strictEqual(await val('qa'), 'plaça — resultado 2');
+  assert.strictEqual(await txt('msg'), 'Origen fijado'); assert.deepStrictEqual(await sugg(), []);
+  await page.waitForTimeout(600);
+  assert.strictEqual(acReqs.length, 2, 'elegir una sugerencia no lanza otra consulta');
+  await page.fill('#qb', 'Plaça de Catalunya'); await page.press('#qb', 'Enter');
+  await page.waitForFunction(() => /Destino fijado/.test(document.getElementById('msg').textContent));
+  await page.waitForTimeout(600);
+  assert.strictEqual(acReqs.length, 2, 'Enter anula el autocompletado en espera');
+  console.log('   caché, mínimo de letras, elegir sugerencia y Enter: OK');
+
+  // --- Navegación ---
+  await page.click('#go');
+  assert(await nav(), 'debe entrar en modo navegación');
+  assert.strictEqual(await txt('go'), 'Parar');
+  assert(await page.evaluate(() => window.__watching), 'debe vigilar la posición');
+  assert(!(await page.isVisible('#top')), 'la tarjeta de búsqueda se oculta al navegar');
+  assert((await spoken()).includes('Navegación iniciada'));
+  await emit(...at(0));
+  try { await page.waitForFunction(() => document.getElementById('nd').textContent !== '', null, { timeout: 6000 }); }
+  catch (e) { console.log('DEBUG msg:', await txt('msg'), '| reqs:', JSON.stringify(reqs), '| errors:', errors); throw e; }
+  console.log('3) Peticiones a la API:', reqs.map(r => r.polys + ' polígonos').join(' -> '));
+  assert.strictEqual(reqs.length, 2, 'intento + reintento'); assert.strictEqual(reqs[0].polys, 131); assert(reqs[1].polys < 131);
+  assert(reqs.every(r => r.auth === KEY && r.instr === true && r.lang === 'es' && r.url === '/openrouteservice/v2/directions/driving-car/geojson'));
+  assert(Math.abs(reqs[0].from[1] - START.lat) < 1e-6, 'sale de la posición GPS');
+  console.log('   aviso en pantalla:', await txt('msg'));
+  console.log('   banner:', await txt('nic'), await txt('nd'), '|', await txt('nt'));
+  assert(/ojo: 3 punto\(s\) junto al origen/.test(await txt('msg')));
+  assert.strictEqual(await txt('nt'), 'Gira a la izquierda en Carrer B');
+  assert.strictEqual(await txt('nic'), '⬅');
+  assert((await spoken()).includes('Ruta calculada'));
+  assert(await page.evaluate(() => window.__views.some(v => v[1] === 17)), 'zoom 17 al seguirte');
+  await page.screenshot({ path: BUILD + '/nav.png' });
+
+  await emit(...at(600)); await settle(); await emit(...at(1500)); await settle();
+  console.log('4) A 500 m del giro:', await txt('nd'), '|', await txt('msg'));
+  assert.strictEqual(await txt('nd'), '500 m'); assert(/^1\.5 km/.test(await txt('msg')));
+  await emit(...at(1700)); await settle();
+  await emit(...at(1960)); await settle();
+  const sp = await spoken(); console.log('   voz:', JSON.stringify(sp.slice(-2)));
+  assert(sp.includes('En 300 metros, gira a la izquierda en Carrer B'), 'aviso a 300 m');
+  assert(sp.includes('Gira a la izquierda en Carrer B'), 'aviso a <70 m');
+  assert.strictEqual(sp.filter(s => s.includes('Carrer B')).length, 2, 'cada aviso una sola vez');
+  await emit(...at(1960)); await settle();
+  assert.strictEqual((await spoken()).filter(s => s.includes('Carrer B')).length, 2, 'no repite');
+  await emit(...at(2200)); await settle();
+  console.log('5) Tras el giro:', await txt('nic'), await txt('nd'), '|', await txt('nt'));
+  assert.strictEqual(await txt('nt'), 'Has llegado a tu destino');
+  const rot = await page.evaluate(() => window.__markers.filter(m => m.isMe && !m.removed).pop().getElement().querySelector('.mer').style.transform);
+  console.log('6) Flecha rotada al rumbo:', rot); assert.strictEqual(rot, 'rotate(90deg)');
+
+  const before = reqs.length;
+  await page.evaluate(() => window.__off += 25000);
+  for (let i = 0; i < 3; i++) { await emit(...at(2400 + i * 10, 300)); await settle(); }
+  await page.waitForFunction(() => !/Recalculando/.test(document.getElementById('msg').textContent), null, { timeout: 5000 });
+  await settle();
+  console.log('7) Fuera de ruta -> peticiones extra:', reqs.length - before, '| voz:', (await spoken()).slice(-2).join(' / '));
+  assert(reqs.length > before, 'debe recalcular');
+  assert((await spoken()).includes('Recalculando ruta'));
+  const reFrom = reqs[reqs.length - 1].from, off = at(2420, 300);
+  assert(Math.abs(reFrom[1] - off[0]) < 1e-6 && Math.abs(reFrom[0] - off[1]) < 1e-6, 'recalcula desde donde estás');
+  assert.strictEqual(reqs[reqs.length - 1].polys, 131, 'el recálculo también esquiva todos los puntos');
+  assert.strictEqual(await txt('nt'), 'Gira a la izquierda en Carrer B', 'nueva ruta con sus pasos');
+
+  const rt2 = reqs[reqs.length - 1].from, my = 1 / 111320, mx = 1 / (111320 * Math.cos(rt2[1] * Math.PI / 180));
+  await emit(rt2[1] + 960 * my, rt2[0] + 2000 * mx); await settle();
+  await emit(rt2[1] + 985 * my, rt2[0] + 2000 * mx); await settle();
+  console.log('8) Llegada:', await txt('msg'), '| modo nav:', await nav());
+  assert(/llegado/i.test(await txt('msg'))); assert(!(await nav()));
+  assert((await spoken()).includes('Has llegado a tu destino'));
+  assert(!(await page.evaluate(() => window.__watching)), 'deja de vigilar el GPS');
+  assert(await page.isVisible('#top'), 'vuelve la tarjeta de búsqueda');
+
+  await page.click('#voice'); assert.strictEqual(await page.getAttribute('#voice', 'aria-pressed'), 'false'); assert.strictEqual(await txt('voice'), '🔇Voz');
+  await page.click('#voice'); assert.strictEqual(await page.getAttribute('#voice', 'aria-pressed'), 'true'); assert.strictEqual(await txt('voice'), '🔊Voz');
+  await page.click('#go'); await emit(...at(0)); await settle();
+  assert(await nav()); await page.click('#go');
+  assert(!(await nav())); assert.strictEqual(await txt('msg'), 'Navegación detenida');
+  console.log('9) Parar y botón de voz: OK');
+
+  const fol = () => page.$eval('#follow span', e => e.textContent);
+  await page.click('#follow'); await emit(...at(0)); await settle();
+  assert.strictEqual(await fol(), 'Siguiendo');
+  await page.evaluate(() => window.__h.dragstart()); assert.strictEqual(await fol(), 'Centrar');
+  await page.click('#follow'); assert.strictEqual(await fol(), 'Siguiendo');
+  await page.click('#follow'); assert.strictEqual(await fol(), 'Seguir');
+  console.log('10) Seguir / Centrar / Siguiendo: OK');
+
+  // ================= FAVORITOS =================
+  // P1: guardar el origen con la ☆ y un toque en "Casa"
+  assert.strictEqual(await txt('fa'), '☆');
+  await page.click('#fa'); assert(await sheetOpen()); assert.strictEqual(await val('favname'), 'plaça — resultado 2');  // propone el texto del campo (hasta la primera coma)
+  await page.click('#favquick [data-n="Casa"]');
+  assert(!(await sheetOpen()), 'guarda y cierra'); assert.strictEqual(await txt('msg'), 'Guardado en favoritos: Casa');
+  assert.strictEqual(await txt('fa'), '★');
+  let st = await stored(); assert.strictEqual(st.length, 1); assert.strictEqual(st[0].name, 'Casa');
+  assert(Math.abs(st[0].lat - 41.38) < 1e-6 && Math.abs(st[0].lng - 2.19) < 1e-6);
+  assert.strictEqual(await page.evaluate(() => window.__markers.filter(m => m.isFav).length), 1, 'marcador en el mapa');
+  console.log('F1) Guardar con ☆ + chip Casa: OK', JSON.stringify(st[0]));
+
+  // P3: borrar el origen y elegir "Casa" de la lista que sale al enfocar el campo vacío
+  await page.click('#xa'); assert.strictEqual(await val('qa'), ''); assert.strictEqual(await txt('fa'), '☆');
+  await page.click('#qa');
+  assert.deepStrictEqual(await sugg(), ['Mi ubicación', 'Casa'], 'campo vacío: mi ubicación + favoritos');
+  await page.click('#sug button:nth-child(2)');
+  assert.strictEqual(await val('qa'), 'Casa'); assert.strictEqual(await txt('msg'), 'Origen fijado'); assert.strictEqual(await txt('fa'), '★');
+  console.log('F2) Elegir favorito al enfocar el campo: OK');
+
+  // P4: al escribir, el favorito sale al instante y luego llegan las direcciones
+  const ac0 = acReqs.length;
+  await page.fill('#qa', ''); await page.type('#qa', 'cas', { delay: 10 }); await page.waitForTimeout(120);
+  assert.deepStrictEqual(await sugg(), ['Casa'], 'favorito inmediato, sin esperar a la API'); assert.strictEqual(acReqs.length, ac0);
+  await page.waitForTimeout(800);
+  assert.deepStrictEqual(await sugg(), ['Casa', 'cas — resultado 1', 'cas — resultado 2', 'cas — resultado 3']);
+  // P5: Enter con el nombre exacto elige el favorito sin gastar búsqueda
+  const s0 = searchReqs.length, a1 = acReqs.length;
+  await page.fill('#qa', 'casa'); await page.press('#qa', 'Enter'); await settle();
+  assert.strictEqual(await val('qa'), 'Casa'); assert.strictEqual(searchReqs.length, s0); assert.strictEqual(acReqs.length, a1);
+  console.log('F3) Favorito inmediato y Enter con nombre exacto (sin gastar cuota): OK');
+
+  // P6: "Guardar mi ubicación" como Parking desde la hoja de favoritos
+  await page.click('#favs'); assert.deepStrictEqual(await favNames(), ['Casa']);
+  await page.click('#favhere'); assert.strictEqual(await page.$eval('#sheet-title', e => e.textContent), 'Guardar favorito');
+  await page.click('#favquick [data-n="Parking"]');
+  assert(await sheetOpen()); assert.deepStrictEqual(await favNames(), ['Casa', 'Parking'], 'vuelve a la lista');
+  st = await stored(); const pk = st.find(f => f.name === 'Parking');
+  assert(Math.abs(pk.lat - START.lat) < 1e-5 && Math.abs(pk.lng - START.lon) < 1e-5, 'Parking en mi posición');
+  assert.strictEqual(await page.$$eval('#favlist .ic', ns => ns.map(n => n.textContent).join('')), '🏠🅿️');
+  await page.click('#sheet-x');
+  console.log('F4) Guardar mi ubicación como Parking (iconos 🏠 🅿️): OK');
+
+  // P7: guardar otro punto con el mismo nombre actualiza el favorito (cambias la moto de sitio)
+  await page.click('#fb'); assert.strictEqual(await val('favname'), 'Plaça de Catalunya');
+  await page.fill('#favname', 'parking'); await page.press('#favname', 'Enter');
+  st = await stored(); assert.strictEqual(st.length, 2, 'sin duplicados'); const pk2 = st.find(f => /parking/i.test(f.name));
+  assert(Math.abs(pk2.lat - 41.387) < 1e-6 && Math.abs(pk2.lng - 2.17) < 1e-6, 'coordenadas actualizadas'); assert.strictEqual(pk2.name, 'parking');
+  console.log('F5) Mismo nombre = actualiza posición, sin duplicar: OK');
+
+  // P8: renombrar; P9: borrar con doble toque
+  await page.click('#favs'); await page.click('[aria-label="Renombrar Casa"]');
+  assert.strictEqual(await val('favname'), 'Casa'); await page.fill('#favname', 'Casa Dani'); await page.press('#favname', 'Enter');
+  assert.deepStrictEqual(await favNames(), ['Casa Dani', 'parking']);
+  assert(Math.abs((await stored())[0].lat - 41.38) < 1e-6, 'al renombrar conserva las coordenadas');
+  await page.click('[aria-label="Borrar parking"]'); assert.strictEqual(await txt('favlist').then(t => /¿Borrar\?/.test(t)), true);
+  assert.deepStrictEqual(await favNames(), ['Casa Dani', 'parking'], 'un toque no borra');
+  await page.click('[aria-label="Borrar parking"]');
+  assert.deepStrictEqual(await favNames(), ['Casa Dani']); assert.strictEqual((await stored()).length, 1);
+  console.log('F6) Renombrar y borrar (doble toque): OK');
+  await page.click('#sheet-x');
+
+  // P10: mantener pulsado el mapa guarda ese punto; el "click" que sigue se ignora
+  await page.evaluate(() => window.__h.contextmenu({ latlng: { lat: 41.41, lng: 2.2 } }));
+  assert(await sheetOpen()); const qbBefore = await val('qb');
+  await mapClick(41.5, 2.3); assert.strictEqual(await val('qb'), qbBefore, 'el click tras la pulsación larga no mueve nada');
+  await page.fill('#favname', 'Gasolinera Repsol'); await page.press('#favname', 'Enter');
+  assert(!(await sheetOpen())); await page.click('#favs');
+  assert.deepStrictEqual(await favNames(), ['Casa Dani', 'Gasolinera Repsol']);
+  assert.strictEqual(await page.$$eval('#favlist .ic', ns => ns.map(n => n.textContent).join('')), '🏠⛽');
+  console.log('F7) Pulsación larga en el mapa -> favorito con icono ⛽: OK');
+
+  // P11: exportar e importar (con entradas inválidas y un nombre malicioso)
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#favexp')]);
+  const exported = JSON.parse(fs.readFileSync(await dl.path(), 'utf8'));
+  assert.strictEqual(dl.suggestedFilename(), 'favoritos.json'); assert.deepStrictEqual(exported.map(f => f.name), ['Casa Dani', 'Gasolinera Repsol']);
+  await page.setInputFiles('#favimp', { name: 'f.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify([
+    { name: 'Válido', lat: 41.4, lng: 2.2 }, { name: 'Lat texto', lat: '41', lng: 2 }, { name: 'Fuera', lat: 999, lng: 2 },
+    { name: '', lat: 1, lng: 1 }, { name: '<img src=x onerror=window.__xss=1>', lat: 41.5, lng: 2.1 }, 'basura', null])) });
+  await page.waitForFunction(() => /importados/.test(document.getElementById('msg').textContent));
+  assert.strictEqual(await txt('msg'), '2 favoritos importados', 'solo las 2 entradas válidas');
+  assert.deepStrictEqual(await favNames(), ['Casa Dani', 'Gasolinera Repsol', 'Válido', '<img src=x onerror=window.__xss=1>']);
+  assert.strictEqual(await page.$$eval('#favlist img', n => n.length), 0, 'el nombre se muestra como texto, no como HTML');
+  assert.strictEqual(await page.evaluate(() => window.__xss), undefined, 'no se ejecuta código');
+  await page.click('#sheet-x');
+  await page.evaluate(() => window.__markers.filter(m => m.isFav).forEach(m => m._click && m._click()));
+  assert(await page.evaluate(() => window.__popups) >= 4, 'cada marcador abre su ventana');
+  console.log('F8) Exportar/importar, validación y nombres con HTML: OK');
+  // persistencia: tras recargar siguen ahí
+  await page.reload(); await page.waitForFunction(() => /Mapas cargados/.test(document.getElementById('msg').textContent));
+  assert.strictEqual((await stored()).length, 4); await page.click('#favs'); assert.strictEqual((await favNames()).length, 4); await page.click('#sheet-x');
+  console.log('F9) Siguen guardados al recargar la página: OK');
+
+  // ================= INTERFAZ =================
+  // Intercambiar origen/destino y estrellas
+  await page.fill('#qa', ''); await page.type('#qa', 'plaça', { delay: 10 }); await page.waitForSelector('#sug .sg:nth-child(3)'); await page.click('#sug button:nth-child(1)');
+  await page.click('#qb'); await page.click('#sug button:nth-child(2)');         // 1.º "Mi ubicación"; 2.º el primer favorito: Casa Dani
+  assert.strictEqual(await val('qb'), 'Casa Dani'); const [va, vb] = [await val('qa'), await val('qb')];
+  await page.click('#swap'); assert.strictEqual(await val('qa'), vb); assert.strictEqual(await val('qb'), va);
+  assert.strictEqual(await txt('fa'), '★'); assert.strictEqual(await txt('fb'), '☆'); assert.strictEqual(await txt('msg'), 'Origen y destino intercambiados');
+  console.log('U1) Intercambiar origen/destino (y estrellas): OK');
+
+  // Tras borrar un campo, el siguiente toque en el mapa lo rellena
+  await page.click('#xb'); assert.strictEqual(await txt('msg'), 'Destino borrado');
+  await mapClick(41.45, 2.2); assert.strictEqual(await val('qb'), 'Punto del mapa'); assert.strictEqual(await val('qa'), 'Casa Dani');
+  console.log('U2) Toque en el mapa rellena el campo vacío activo: OK');
+
+  // "Ver ruta" sin origen: sale de donde estás
+  await page.click('#xa'); const r0 = reqs.length;
+  await page.click('#calc'); await page.waitForFunction(() => /km ·/.test(document.getElementById('msg').textContent));
+  assert.strictEqual(await val('qa'), 'Mi ubicación'); assert(reqs.length > r0);
+  assert(Math.abs(reqs[r0].from[1] - START.lat) < 1e-6, 'origen = GPS'); assert(/ojo: no se evitan 3/.test(await txt('msg')));
+  await page.click('#xa'); await page.click('#xb'); await page.click('#calc'); assert.strictEqual(await txt('msg'), 'Indica primero el destino');
+  console.log('U3) Ver ruta sin origen usa mi posición: OK');
+
+  // Tema
+  await page.click('#cfg'); await page.selectOption('#theme', 'dark');
+  assert.strictEqual(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+  assert.strictEqual(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(23, 24, 26)');
+  assert.strictEqual(await page.evaluate(() => localStorage.getItem('theme')), 'dark');
+  await page.screenshot({ path: BUILD + '/cfg-dark.png' });
+  await page.selectOption('#theme', 'light'); assert.strictEqual(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(244, 246, 248)');
+  await page.selectOption('#theme', 'auto'); assert.strictEqual(await page.evaluate(() => document.documentElement.dataset.theme), undefined);
+  await page.click('#sheet-x');
+  console.log('U4) Tema oscuro/claro/automático: OK');
+
+
+  // ---- Importar enlaces de Google Maps ----
+  const clearAll = async () => { await page.click('#xa'); await page.click('#xb'); };
+  const waitMsg = re => page.waitForFunction(r => new RegExp(r).test(document.getElementById('msg').textContent), re.source, { timeout: 5000 });
+  const lk0 = searchReqs.length;
+  await clearAll();
+  // L1: enlace largo con coordenadas exactas en data= -> no gasta búsquedas
+  await page.fill('#qb', 'https://www.google.com/maps/dir/Plaça+de+Catalunya,+Barcelona/Sagrada+Família,+Barcelona/@41.39,2.16,14z/data=!4m8!4m7!1m2!2m2!1d2.1700!2d41.3870!1m2!2m2!1d2.1744!2d41.4036!3e0');
+  await waitMsg(/Importado de Google Maps/);
+  assert.strictEqual(searchReqs.length, lk0, 'con coordenadas no busca');
+  assert(/Plaça de Catalunya/.test(await val('qa')) && /Sagrada/.test(await val('qb')), await val('qa') + ' | ' + await val('qb'));
+  assert(!/ignoré/.test(await txt('msg')));
+  const lkr = reqs.length; await page.click('#calc'); await page.waitForFunction(() => /km ·/.test(document.getElementById('msg').textContent));
+  assert(reqs.length > lkr, 'calcula la ruta importada');
+  console.log('L1) Enlace largo con coordenadas: importa A y B sin buscar y calcula:', await txt('msg'));
+
+  // L2: enlace corto sin resolvedor -> explica qué hacer y limpia el campo
+  await clearAll();
+  await page.fill('#qb', 'https://maps.app.goo.gl/AbC123');
+  await waitMsg(/resolvedor/);
+  assert.strictEqual(await val('qb'), ''); assert.strictEqual(resolverReqs.length, 0);
+  console.log('L2) Enlace corto sin resolvedor: avisa y limpia:', await txt('msg'));
+
+  // L3: con resolvedor, enlace corto -> nombres buscados por la API
+  await page.click('#cfg'); await page.fill('#resolver', 'https://resolver.test/'); await page.dispatchEvent('#resolver', 'change'); await page.click('#sheet-x');
+  assert.strictEqual(await page.evaluate(() => localStorage.getItem('resolver')), 'https://resolver.test/');
+  const lk1 = searchReqs.length;
+  await page.fill('#qb', 'Mira esta ruta https://maps.app.goo.gl/AbC123 gracias');
+  await waitMsg(/Importado de Google Maps/);
+  assert.deepStrictEqual(resolverReqs, ['https://maps.app.goo.gl/AbC123']);
+  assert.deepStrictEqual(searchReqs.slice(lk1), ['Sagrada Família', 'Plaça de Catalunya']);
+  assert.strictEqual(await val('qa'), 'Sagrada Família, Barcelona'); assert.strictEqual(await val('qb'), 'Plaça de Catalunya, Barcelona');
+  console.log('L3) Enlace corto + resolvedor: A/B por nombre:', await txt('msg'));
+
+  // L4: Enter con un enlace pegado en A (misma ruta)
+  await clearAll(); await page.fill('#qa', 'https://maps.app.goo.gl/XyZ'); await page.press('#qa', 'Enter');
+  await waitMsg(/Importado/); assert.strictEqual(await val('qb'), 'Plaça de Catalunya, Barcelona');
+  console.log('L4) Pegar en el campo A también importa la ruta completa: OK');
+
+  // L5: error del resolvedor -> mensaje y campo limpio
+  await clearAll(); await page.fill('#qb', 'https://maps.app.goo.gl/FALLA');
+  await waitMsg(/^Error: Google respondió 404/); assert.strictEqual(await val('qb'), '');
+  console.log('L5) Fallo del resolvedor: mensaje claro:', await txt('msg'));
+
+  // L6: tu ubicación como origen (campo A vacío) + paradas intermedias ignoradas
+  await clearAll();
+  await page.fill('#qb', 'https://www.google.com/maps/dir//Sagrada+Fam%C3%ADlia/@41.4,2.17,15z/data=!4m5!4m4!1m0!1m1!4e1');
+  await waitMsg(/Importado de Google Maps: tu posición → Sagrada/); assert.strictEqual(await val('qa'), '');
+  await clearAll();
+  await page.fill('#qb', 'https://www.google.com/maps/dir/Sagrada+Fam%C3%ADlia/Plaça+X/Plaça+Y/Plaça+de+Catalunya/@41,2,10z');
+  await waitMsg(/ignoré 2 paradas intermedias/);
+  console.log('L6) Origen vacío = mi posición; paradas intermedias ignoradas y avisadas: OK');
+
+  // L7: enlace de un sitio rellena solo el campo donde se pega
+  await clearAll(); await page.fill('#qb', 'https://www.google.com/maps/place/Casa+Batlló/@41.3916,2.1649,17z/data=!3m1!4b1!4m6!3m5!1s0x1:0x2!8m2!3d41.3917!4d2.1650');
+  await waitMsg(/Importado de Google Maps: destino/); assert.strictEqual(await val('qa'), '');
+  assert.strictEqual(await txt('fb'), '☆');
+  console.log('L7) Enlace de un sitio: solo destino:', await txt('msg'));
+
+  // L8: nombre que no existe -> error, sin dejar medio importado
+  await clearAll(); await page.fill('#qb', 'https://www.google.com/maps/dir/Nadaquever+xyz/Sagrada+Fam%C3%ADlia/');
+  await waitMsg(/^Error: No encontré «Nadaquever xyz»/); assert.strictEqual(await val('qb'), '');
+  console.log('L8) Nombre inexistente: error claro:', await txt('msg'));
+
+  // L9: texto que no es un enlace sigue yendo al autocompletado
+  await clearAll(); const lkac = acReqs.length; await page.fill('#qb', 'Carrer de Mallorca'); await page.waitForSelector('#sug .sg');
+  assert(acReqs.length > lkac && !/Error|Importado/.test(await txt('msg')));
+  console.log('L9) Texto normal: sigue el autocompletado: OK');
+
+  // L10: compartir desde la app de Google Maps (share target) -> /ZBERoutes/?text=...
+  await page.goto(ORIGIN + '/ZBERoutes/?title=Ruta&text=' + encodeURIComponent('Ruta a casa https://maps.app.goo.gl/Share99'));
+  await waitMsg(/Importado de Google Maps/);
+  assert.strictEqual(resolverReqs[resolverReqs.length - 1], 'https://maps.app.goo.gl/Share99');
+  assert.strictEqual(await val('qb'), 'Plaça de Catalunya, Barcelona'); assert(!/text=/.test(page.url()), 'limpia la URL');
+  const sh = await page.evaluate(async () => (await (await fetch('manifest.json')).json()).share_target);
+  assert.strictEqual(sh.method, 'GET'); assert.strictEqual(sh.params.text, 'text');
+  console.log('L10) Compartir a la app (share target) + manifest: OK');
+
+  const real = errors.filter(e => !/status of (404|502)/.test(e)), n404 = errors.length - real.length;
+  assert.deepStrictEqual(real, [], 'errores en la página: ' + real.join(' | '));
+  assert.strictEqual(n404, 3, 'solo los 404 simulados (2 junto a cámaras) y el 502 del resolvedor');
+
+  // Capturas para revisar el aspecto (el mapa sale vacío porque Leaflet está simulado)
+  await page.click('#xa'); await page.click('#xb');
+  await page.fill('#qa', 'plaça'); await page.waitForSelector('#sug .sg');
+  await page.screenshot({ path: BUILD + '/s-sug.png' });
+  await page.fill('#qa', ''); await page.click('#favs'); await page.screenshot({ path: BUILD + '/s-favs.png' });
+  await page.click('#sheet-x'); await page.fill('#qb', 'Plaça de Catalunya'); await page.press('#qb', 'Enter');
+  await page.waitForFunction(() => /Destino fijado/.test(document.getElementById('msg').textContent)); await page.screenshot({ path: BUILD + '/s-idle.png' });
+  console.log('\nTEST E2E COMPLETO OK — sin errores en consola');
+  await browser.close();
+})().catch(async e => { console.error('FALLO:', e.message); process.exit(1); });
