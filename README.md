@@ -1,1 +1,42 @@
 # ZBERoutes
+
+Aplicación web para el móvil que calcula rutas de A a B **evitando los puntos de un mapa** (por defecto, las cámaras de la ZBE de Barcelona). Está pensada para usarla en moto: pantalla grande, navegación paso a paso con voz y sin instalar nada.
+
+**Úsala aquí:** https://eldeldani.github.io/ZBERoutes/
+
+## Qué hace
+
+- **Evita los puntos** de los archivos `maps/*.kml` y `.kmz`: se carga todo lo que haya en esa carpeta. También puedes añadir archivos a mano desde Ajustes.
+- **Origen y destino** por dirección (con autocompletado mientras escribes), tocando el mapa o con tu posición. Se pueden intercambiar.
+- **Navegación en directo**: tu posición en el mapa, instrucciones giro a giro, avisos de voz, recálculo si te sales de la ruta y aviso de llegada. Mantiene la pantalla encendida.
+- **Favoritos** (casa, parking…): se guardan en el navegador, se pueden renombrar, exportar e importar. Pulsación larga en el mapa para guardar un punto.
+- **Importar desde Google Maps**: pega un enlace de ruta o de un sitio en el campo de origen o destino. La app lee el origen y el destino y calcula su propia ruta evitando los puntos. Las paradas intermedias se ignoran, y se te avisa de cuántas.
+- **Exportar GPX**, tema claro/oscuro y **app instalable** (PWA). En Chrome también aparece en Compartir de Google Maps.
+
+## Cómo se usa
+
+1. Abre la página y entra en **Ajustes**.
+2. Pega tu **clave gratuita de HeiGIT / OpenRouteService** ([registro](https://account.heigit.org/)). Se guarda solo en tu navegador, sin cifrar.
+3. Escribe o toca origen y destino, y pulsa **Ver ruta** o **Navegar**.
+
+### Enlaces cortos de Google Maps (`maps.app.goo.gl`)
+
+Un navegador no puede abrirlos, así que hace falta un resolvedor gratuito en Cloudflare. Las instrucciones están al principio de [`worker/resolver.js`](worker/resolver.js). Cuando lo tengas, pega su dirección en Ajustes. Sin él, abre el enlace en el navegador y pega la dirección larga de la barra.
+
+## Actualizar los puntos
+
+Sustituye o añade archivos en [`maps/`](maps/) (KML o KMZ con puntos). La app los lista sola desde el repositorio, no hay que tocar código. No existe una fuente oficial de cámaras ZBE, así que conviene revisar de vez en cuando que el mapa esté al día. **Una cámara que no esté en el archivo no se evitará.**
+
+## Cómo está hecho
+
+- Un único [`index.html`](index.html) sin compilación, con Leaflet, OpenStreetMap y JSZip desde CDN.
+- Rutas, geocodificación y autocompletado: API de HeiGIT (`api.heigit.org`), perfil `driving-car` con polígonos a evitar.
+- Despliegue: GitHub Pages desde `main`. Cada cambio que se sube queda publicado.
+- Pruebas: `sh tests/run.sh` (véase [`tests/README.md`](tests/README.md)).
+
+## Limitaciones
+
+- El perfil es de coche, no de moto: puede mandarte por vías no aptas o no aprovechar las permitidas solo a motos.
+- Evitar puntos reduce el riesgo, pero no lo elimina: cerca del origen o del destino puede ser inevitable pasar junto a una cámara, y la app lo avisa.
+- Los límites de la API gratuita de HeiGIT son diarios y limitan las búsquedas y rutas.
+- No es una herramienta oficial ni un sustituto de la señalización: respeta siempre las normas de tráfico.
