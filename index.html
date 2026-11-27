@@ -242,6 +242,7 @@ $('reset').onclick = () => {
 // ---- Búsqueda por dirección (geocodificador de HeiGIT) ----
 function pick(w, f) {
   const ll = L.latLng(f.geometry.coordinates[1], f.geometry.coordinates[0]);
+  cancelAc();
   $('sug').innerHTML = '';
   $('q' + w).value = f.properties.label;
   mark(w, ll);
@@ -255,6 +256,7 @@ async function geocode(w) {
   if (!key) return say('Falta la clave (en Ajustes)');
   ls.set('key', key);
   say('Buscando…');
+  cancelAc();
   $('sug').innerHTML = '';
   const c = map.getCenter();
   try {
@@ -266,17 +268,57 @@ async function geocode(w) {
     if (!fs.length) return say('Sin resultados para esa dirección');
     if (fs.length === 1) return pick(w, fs[0]);
     say('Elige el resultado correcto:');
-    fs.forEach(f => {
-      const b = document.createElement('button');
-      b.className = 'sec';
-      b.textContent = f.properties.label;
-      b.onclick = () => pick(w, f);
-      $('sug').appendChild(b);
-    });
+    showSugg(w, fs);
   } catch (e) { say('Error buscando: ' + e.message); }
+}
+function showSugg(w, fs) {
+  $('sug').innerHTML = '';
+  fs.forEach(f => {
+    const b = document.createElement('button');
+    b.className = 'sec';
+    b.textContent = f.properties.label;
+    b.onclick = () => pick(w, f);
+    $('sug').appendChild(b);
+  });
+}
+
+// Autocompletado mientras escribes (mismo servicio de HeiGIT). Para gastar poca cuota: espera 350 ms
+// a que dejes de teclear, exige 3 letras, recuerda búsquedas repetidas y descarta respuestas que llegan tarde.
+let acTimer = null, acCtl = null, acSeq = 0;
+const acCache = new Map();
+function cancelAc() { clearTimeout(acTimer); if (acCtl) acCtl.abort(); acSeq++; }
+function autocomplete(w) {
+  cancelAc();
+  const q = $('q' + w).value.trim();
+  if (q.length < 3) { $('sug').innerHTML = ''; return; }
+  const seq = acSeq;
+  acTimer = setTimeout(() => runAc(w, q, seq), 350);
+}
+async function runAc(w, q, seq) {
+  const key = $('key').value.trim();
+  if (!key) return say('Falta la clave (en Ajustes)');
+  const c = map.getCenter();
+  const ck = q.toLowerCase() + '|' + c.lat.toFixed(1) + ',' + c.lng.toFixed(1);
+  let fs = acCache.get(ck);
+  if (!fs) {
+    acCtl = new AbortController();
+    try {
+      const r = await fetch(API + 'pelias/v1/autocomplete?api_key=' + encodeURIComponent(key) + '&size=5' +
+        '&focus.point.lat=' + c.lat + '&focus.point.lon=' + c.lng + '&text=' + encodeURIComponent(q), { signal: acCtl.signal });
+      const j = await r.json();
+      if (!r.ok) throw new Error(errMsg(j, r));
+      fs = j.features || [];
+      acCache.set(ck, fs);
+    } catch (e) { if (e.name !== 'AbortError') say('Error buscando: ' + e.message); return; }
+  }
+  if (seq !== acSeq) return; // seguiste escribiendo: esta respuesta ya no vale
+  if (!fs.length) { $('sug').innerHTML = ''; return say('Sin sugerencias; prueba con Buscar'); }
+  showSugg(w, fs);
+  say('Elige una sugerencia o pulsa Buscar');
 }
 ['a', 'b'].forEach(w => {
   $('s' + w).onclick = () => geocode(w);
+  $('q' + w).oninput = () => autocomplete(w);
   $('q' + w).onkeydown = e => { if (e.key === 'Enter') geocode(w); };
 });
 
