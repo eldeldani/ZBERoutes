@@ -21,7 +21,7 @@ button.sec{background:#e8eaed;color:#222}
 <div id="map"></div>
 <div id="panel">
   <input id="key" type="password" placeholder="Clave de OpenRouteService">
-  <div><input id="kml" type="file" accept=".kml,.xml"> <span id="count"></span></div>
+  <div><input id="kml" type="file" accept=".kml,.kmz,.xml"> <span id="count"></span></div>
   <div>Radio a evitar (m): <input id="rad" type="number" value="40" min="10" max="500"></div>
   <div>
     <button id="calc">Calcular ruta</button>
@@ -33,6 +33,7 @@ button.sec{background:#e8eaed;color:#222}
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const ls = {
@@ -66,7 +67,16 @@ drawPts(true);
 $('kml').onchange = async e => {
   const f = e.target.files[0];
   if (!f) return;
-  const x = new DOMParser().parseFromString(await f.text(), 'text/xml');
+  let txt;
+  if (/\.kmz$/i.test(f.name)) {
+    try {
+      const z = await JSZip.loadAsync(await f.arrayBuffer());
+      const k = Object.keys(z.files).find(n => /\.kml$/i.test(n));
+      if (!k) return say('El KMZ no contiene ningún KML');
+      txt = await z.files[k].async('string');
+    } catch (err) { return say('No pude abrir el KMZ'); }
+  } else txt = await f.text();
+  const x = new DOMParser().parseFromString(txt, 'text/xml');
   pts = [...x.getElementsByTagName('Placemark')].map(p => {
     const c = p.getElementsByTagName('coordinates')[0];
     if (!c) return null;
