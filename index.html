@@ -16,22 +16,46 @@ button,input{font-size:15px;padding:8px;margin:3px 3px 3px 0;box-sizing:border-b
 input[type=number]{width:70px}
 button{border:0;border-radius:8px;background:#1a73e8;color:#fff}
 button.sec{background:#e8eaed;color:#222}
+button.stop{background:#d93025}
 #sug button{display:block;width:100%;text-align:left}
 #msg{margin:4px 0;font-weight:600}
 summary{padding:4px 0;color:#555}
+
+/* Banner de navegación (giro a giro) */
+#nav{display:none;position:fixed;top:0;left:0;right:0;z-index:1200;box-sizing:border-box;
+  padding:max(10px,env(safe-area-inset-top)) 14px 10px;background:#0b57d0;color:#fff;
+  align-items:center;gap:14px;box-shadow:0 2px 8px #0007}
+#nav .ic{font-size:46px;line-height:1;min-width:54px;text-align:center}
+#nav .dist{font-size:28px;font-weight:700;line-height:1.1}
+#nav .txt{font-size:17px;line-height:1.25}
+body.nav #nav{display:flex}
+body.nav .row,body.nav details,body.nav #sug,body.nav .idle{display:none}
+body.nav button{padding:14px 16px;font-size:17px}
+body.nav #msg{font-size:17px}
+
+/* Marcador de tu posición */
+.me-icon{background:none;border:0}
+.mer{width:28px;height:28px}
 </style>
 </head>
 <body>
+<div id="nav">
+  <div class="ic" id="nic">⬆</div>
+  <div><div class="dist" id="nd"></div><div class="txt" id="nt"></div></div>
+</div>
 <div id="map"></div>
 <div id="panel">
   <div class="row"><input id="qa" placeholder="Origen (dirección)"><button id="sa">Buscar</button></div>
   <div class="row"><input id="qb" placeholder="Destino (dirección)"><button id="sb">Buscar</button></div>
   <div id="sug"></div>
   <div>
-    <button id="calc">Calcular ruta</button>
-    <button id="loc" class="sec">Mi ubicación = A</button>
-    <button id="gpx" class="sec">GPX</button>
-    <button id="reset" class="sec">Borrar</button>
+    <button id="go">Navegar</button>
+    <button id="calc" class="idle">Calcular ruta</button>
+    <button id="loc" class="sec idle">Mi ubicación = A</button>
+    <button id="follow" class="sec">Seguir</button>
+    <button id="voice" class="sec">Voz: sí</button>
+    <button id="gpx" class="sec idle">GPX</button>
+    <button id="reset" class="sec idle">Borrar</button>
   </div>
   <div id="msg"></div>
   <details>
@@ -58,11 +82,68 @@ const errMsg = (j, r) => {
   return typeof m === 'string' ? m : JSON.stringify(m || (j && j.geocoding && j.geocoding.errors) || r.status);
 };
 
-let pts = [], files = 0, A = null, B = null, mA = null, mB = null, lastRoute = null;
+// ---- geometría ----
+const RAD = Math.PI / 180;
+function hav(a, b) { // a, b = [lat, lon] -> metros
+  const dLa = (b[0] - a[0]) * RAD, dLo = (b[1] - a[1]) * RAD;
+  const h = Math.sin(dLa / 2) ** 2 + Math.cos(a[0] * RAD) * Math.cos(b[0] * RAD) * Math.sin(dLo / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(h));
+}
+function squares(list, r) {
+  return list.map(([la, lo]) => {
+    const dy = r / 111320, dx = r / (111320 * Math.cos(la * RAD));
+    return [[[lo - dx, la - dy], [lo + dx, la - dy], [lo + dx, la + dy], [lo - dx, la + dy], [lo - dx, la - dy]]];
+  });
+}
+// Convierte la ruta de ORS en algo fácil de seguir: puntos, distancia acumulada y maniobras
+function buildRoute(f) {
+  const c = f.geometry.coordinates.map(([lo, la]) => [la, lo]);
+  const cum = [0];
+  for (let i = 1; i < c.length; i++) cum.push(cum[i - 1] + hav(c[i - 1], c[i]));
+  const steps = [].concat(...(f.properties.segments || []).map(s => s.steps || []));
+  return { c, cum, total: cum[cum.length - 1], dur: f.properties.summary.duration, steps, last: 0 };
+}
+// Punto de la ruta más cercano a la posición (en una ventana cerca del último punto, o en toda la ruta)
+function project(rt, la, lo, wide) {
+  const n = rt.c.length;
+  if (n < 2) return { d: Infinity, i: 0, t: 0, along: 0 };
+  const kx = Math.cos(la * RAD) * 111320, ky = 111320;
+  const from = wide ? 0 : Math.max(0, rt.last - 30), to = wide ? n - 2 : Math.min(n - 2, rt.last + 300);
+  let best = { d: Infinity, i: from, t: 0 };
+  for (let i = from; i <= to; i++) {
+    const ax = (rt.c[i][1] - lo) * kx, ay = (rt.c[i][0] - la) * ky;
+    const dx = (rt.c[i + 1][1] - lo) * kx - ax, dy = (rt.c[i + 1][0] - la) * ky - ay;
+    const L2 = dx * dx + dy * dy;
+    const t = L2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2)) : 0;
+    const d = Math.hypot(ax + t * dx, ay + t * dy);
+    if (d < best.d) best = { d, i, t };
+  }
+  best.along = rt.cum[best.i] + best.t * (rt.cum[best.i + 1] - rt.cum[best.i]);
+  return best;
+}
+// Dónde estás respecto a la ruta: ¿fuera de ruta?, cuánto queda y cuál es la próxima maniobra
+function evalFix(rt, la, lo, acc) {
+  const thr = Math.max(45, (acc || 0) * 2);
+  let pr = project(rt, la, lo, false);
+  if (pr.d > thr) pr = project(rt, la, lo, true);
+  const out = { d: pr.d, off: pr.d > thr, i: pr.i, along: pr.along, left: Math.max(0, rt.total - pr.along), si: -1 };
+  if (!out.off) {
+    out.si = rt.steps.findIndex(s => rt.cum[s.way_points[0]] > pr.along + 3);
+    if (out.si >= 0) out.stepDist = rt.cum[rt.steps[out.si].way_points[0]] - pr.along;
+  }
+  return out;
+}
+const fmt = d => d < 15 ? 'Ahora' : d >= 1000 ? (d / 1000).toFixed(1).replace('.', ',') + ' km' : Math.round(d / 10) * 10 + ' m';
+const sayDist = d => d >= 1000 ? (d / 1000).toFixed(1).replace('.', ',') + ' kilómetros'
+  : (d < 100 ? Math.round(d / 10) * 10 : Math.round(d / 50) * 50) + ' metros';
+// ---- fin geometría ----
+
+let pts = [], files = 0, A = null, B = null, mA = null, mB = null, lastRoute = null, route = null;
 $('key').value = ls.get('key') || '';
 $('key').onchange = e => ls.set('key', e.target.value.trim());
 
-const map = L.map('map').setView([41.39, 2.17], 11);
+const map = L.map('map', { zoomControl: false }).setView([41.39, 2.17], 11);
+L.control.zoom({ position: 'bottomright' }).addTo(map);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
 new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 const avoidLayer = L.layerGroup().addTo(map), routeLayer = L.layerGroup().addTo(map);
@@ -134,11 +215,15 @@ $('kml').onchange = async e => {
 // ---- Puntos A y B ----
 function mark(w, ll) {
   if (w === 'a') { A = ll; if (mA) mA.remove(); mA = L.marker(ll).addTo(map).bindTooltip('A', { permanent: true }); }
-  else { B = ll; if (mB) mB.remove(); mB = L.marker(ll).addTo(map).bindTooltip('B', { permanent: true }); }
+  else {
+    B = ll; if (mB) mB.remove(); mB = L.marker(ll).addTo(map).bindTooltip('B', { permanent: true });
+    route = lastRoute = null; routeLayer.clearLayers(); // la ruta anterior ya no lleva al nuevo destino
+  }
 }
 map.on('click', e => {
+  if (navOn) return;
   if (!A) { mark('a', e.latlng); $('qa').value = 'Punto del mapa'; say('Ahora toca el destino (B)'); }
-  else if (!B) { mark('b', e.latlng); $('qb').value = 'Punto del mapa'; say('Listo: pulsa Calcular ruta'); }
+  else if (!B) { mark('b', e.latlng); $('qb').value = 'Punto del mapa'; say('Listo: pulsa Calcular ruta o Navegar'); }
 });
 $('loc').onclick = () => {
   navigator.geolocation.getCurrentPosition(
@@ -147,7 +232,7 @@ $('loc').onclick = () => {
   );
 };
 $('reset').onclick = () => {
-  A = B = lastRoute = null;
+  A = B = lastRoute = route = null;
   if (mA) mA.remove(); if (mB) mB.remove();
   routeLayer.clearLayers(); $('sug').innerHTML = '';
   $('qa').value = $('qb').value = '';
@@ -196,35 +281,51 @@ async function geocode(w) {
 });
 
 // ---- Ruta ----
-function squares(r) {
-  return pts.map(([la, lo]) => {
-    const dy = r / 111320, dx = r / (111320 * Math.cos(la * Math.PI / 180));
-    return [[[lo - dx, la - dy], [lo + dx, la - dy], [lo + dx, la + dy], [lo - dx, la + dy], [lo - dx, la - dy]]];
-  });
-}
-$('calc').onclick = async () => {
-  if (!A || !B) return say('Indica primero origen y destino');
+// Pide la ruta a ORS esquivando los puntos. Si origen o destino quedan dentro de una zona a evitar
+// (típico al salir de casa junto a una cámara) y ORS no encuentra ruta, reintenta sin esos puntos cercanos.
+async function fetchRoute(from, to) {
   const key = $('key').value.trim();
-  if (!key) return say('Falta la clave (en Ajustes)');
+  if (!key) throw new Error('Falta la clave (en Ajustes)');
   ls.set('key', key);
-  say('Calculando…');
-  const body = { coordinates: [[A.lng, A.lat], [B.lng, B.lat]] };
-  if (pts.length) body.options = { avoid_polygons: { type: 'MultiPolygon', coordinates: squares(+$('rad').value || 40) } };
-  try {
+  const rad = +$('rad').value || 40;
+  const post = async list => {
+    const body = { coordinates: [[from.lng, from.lat], [to.lng, to.lat]], instructions: true, language: 'es' };
+    if (list.length) body.options = { avoid_polygons: { type: 'MultiPolygon', coordinates: squares(list, rad) } };
     const r = await fetch(API + 'openrouteservice/v2/directions/driving-car/geojson', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': key },
       body: JSON.stringify(body)
     });
-    const j = await r.json();
-    if (!r.ok) throw new Error(errMsg(j, r));
-    lastRoute = j.features[0];
-    routeLayer.clearLayers();
-    const g = L.geoJSON(lastRoute, { style: { color: '#1a73e8', weight: 6 } }).addTo(routeLayer);
-    map.fitBounds(g.getBounds());
-    const s = lastRoute.properties.summary;
-    say((s.distance / 1000).toFixed(1) + ' km · ' + Math.round(s.duration / 60) + ' min');
-  } catch (e) { say('Error: ' + e.message); }
+    return { r, j: await r.json().catch(() => ({})) };
+  };
+  let { r, j } = await post(pts);
+  let relaxed = 0;
+  if (r.status === 404 && pts.length) {
+    const near = p => hav(p, [from.lat, from.lng]) < rad * 2.5 || hav(p, [to.lat, to.lng]) < rad * 2.5;
+    const list = pts.filter(p => !near(p));
+    relaxed = pts.length - list.length;
+    if (relaxed) ({ r, j } = await post(list));
+  }
+  if (!r.ok) throw new Error(errMsg(j, r));
+  const f = j.features[0];
+  f.relaxed = relaxed;
+  return f;
+}
+function showRoute(f, fit) {
+  lastRoute = f;
+  route = buildRoute(f);
+  route.relaxed = f.relaxed || 0;
+  routeLayer.clearLayers();
+  const g = L.geoJSON(f, { style: { color: '#1a73e8', weight: 6 } }).addTo(routeLayer);
+  if (fit) map.fitBounds(g.getBounds());
+  const s = f.properties.summary;
+  say((s.distance / 1000).toFixed(1) + ' km · ' + Math.round(s.duration / 60) + ' min' +
+    (f.relaxed ? ' · ojo: no se evitan ' + f.relaxed + ' punto(s) pegados al origen/destino' : ''));
+}
+$('calc').onclick = async () => {
+  if (!A || !B) return say('Indica primero origen y destino');
+  say('Calculando…');
+  try { showRoute(await fetchRoute(A, B), true); } catch (e) { say('Error: ' + e.message); }
 };
 $('gpx').onclick = () => {
   if (!lastRoute) return say('Calcula una ruta primero');
@@ -236,6 +337,180 @@ $('gpx').onclick = () => {
   a.click();
 };
 
+// ---- Voz ----
+let voiceOn = ls.get('voice') !== '0';
+$('voice').textContent = 'Voz: ' + (voiceOn ? 'sí' : 'no');
+function speak(t) {
+  if (!voiceOn || !('speechSynthesis' in window)) return;
+  try {
+    const u = new SpeechSynthesisUtterance(t);
+    u.lang = 'es-ES'; u.rate = 1.05;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  } catch (e) {}
+}
+$('voice').onclick = () => {
+  voiceOn = !voiceOn;
+  ls.set('voice', voiceOn ? '1' : '0');
+  $('voice').textContent = 'Voz: ' + (voiceOn ? 'sí' : 'no');
+  if (voiceOn) speak('Voz activada');
+};
+
+// ---- Ubicación en tiempo real y navegación ----
+let watchId = null, me = null, meAcc = null, wake = null, following = true;
+let navOn = false, offCount = 0, lastReroute = 0, rerouting = false, spoken = {};
+const ARROW = { 0: '⬅', 1: '➡', 2: '↙', 3: '↘', 4: '↖', 5: '↗', 6: '⬆', 7: '⟳', 8: '⟳', 9: '↩', 10: '⚑', 11: '⬆', 12: '↖', 13: '↗' };
+const meIcon = L.divIcon({
+  className: 'me-icon', iconSize: [28, 28], iconAnchor: [14, 14],
+  html: '<div class="mer"><svg viewBox="0 0 28 28" width="28" height="28">' +
+    '<path class="hd" d="M14 1 L21 11 H7 Z" fill="#1a73e8" stroke="#fff" stroke-width="1.5"/>' +
+    '<circle cx="14" cy="16" r="8" fill="#1a73e8" stroke="#fff" stroke-width="3"/></svg></div>'
+});
+
+async function keepAwake() { try { wake = await navigator.wakeLock.request('screen'); } catch (e) {} }
+document.addEventListener('visibilitychange', () => {
+  if (watchId !== null && document.visibilityState === 'visible') keepAwake();
+});
+
+function updBtns() {
+  document.body.classList.toggle('nav', navOn);
+  $('go').textContent = navOn ? 'Parar' : 'Navegar';
+  $('go').className = navOn ? 'stop' : '';
+  const f = $('follow');
+  f.style.display = (navOn && following) ? 'none' : '';
+  f.textContent = watchId === null ? 'Seguir' : (!following ? 'Centrar' : 'Dejar de seguir');
+  f.className = (watchId !== null && following) ? '' : 'sec';
+}
+
+function drawMe(ll, acc, heading, speed) {
+  if (!me) {
+    meAcc = L.circle(ll, { radius: acc, color: '#1a73e8', weight: 1, fillOpacity: .1, interactive: false }).addTo(map);
+    me = L.marker(ll, { icon: meIcon, interactive: false, zIndexOffset: 1000 }).addTo(map);
+    if (following) map.setView(ll, navOn ? 17 : 16);
+  } else {
+    me.setLatLng(ll);
+    meAcc.setLatLng(ll).setRadius(acc);
+    if (following) map.panTo(ll, { animate: true, duration: .5 });
+  }
+  const el = me.getElement() && me.getElement().querySelector('.mer');
+  if (el) {
+    const ok = typeof heading === 'number' && !isNaN(heading) && speed > 1;
+    el.style.transform = ok ? 'rotate(' + heading + 'deg)' : '';
+    el.querySelector('.hd').style.display = ok ? '' : 'none';
+  }
+}
+
+function onFix(p) {
+  const la = p.coords.latitude, lo = p.coords.longitude, acc = p.coords.accuracy || 0;
+  drawMe(L.latLng(la, lo), acc, p.coords.heading, p.coords.speed);
+  if (navOn) navStep(la, lo, acc);
+  else if (watchId !== null && $('msg').textContent === 'Buscando tu posición…') say('Siguiendo tu ubicación');
+}
+
+async function reroute(la, lo, acc) {
+  if (rerouting || !B) return;
+  rerouting = true; lastReroute = Date.now();
+  const first = !route;
+  say(first ? 'Calculando ruta…' : 'Recalculando ruta…');
+  if (!first) speak('Recalculando ruta');
+  try {
+    const from = L.latLng(la, lo);
+    const f = await fetchRoute(from, B);
+    if (!navOn) return;
+    if (!A) { mark('a', from); $('qa').value = 'Mi ubicación'; }
+    showRoute(f, false);
+    spoken = {}; offCount = 0;
+    if (first) speak('Ruta calculada');
+    navStep(la, lo, acc); // rellena el banner ya, sin esperar al siguiente aviso del GPS
+  } catch (e) { say('Error: ' + e.message + (first ? '' : ' (sigo con la ruta anterior)')); }
+  finally { rerouting = false; }
+}
+
+function navStep(la, lo, acc) {
+  if (!route) { if (!rerouting && Date.now() - lastReroute > 10000) reroute(la, lo, acc); return; }
+  const e = evalFix(route, la, lo, acc);
+  if (e.off) {
+    offCount++;
+    say('Fuera de ruta…');
+    if (offCount >= 3 && Date.now() - lastReroute > 20000) reroute(la, lo, acc);
+    return;
+  }
+  offCount = 0; route.last = e.i;
+  if (e.left < 35) return arrive();
+  if (e.si >= 0) {
+    const st = route.steps[e.si];
+    $('nic').textContent = ARROW[st.type] || '⬆';
+    $('nd').textContent = fmt(e.stepDist);
+    $('nt').textContent = st.instruction;
+    const lv = spoken[e.si] || 0;
+    if (e.stepDist < 70 && lv < 2) { spoken[e.si] = 2; speak(st.instruction); }
+    else if (e.stepDist >= 70 && e.stepDist < 350 && lv < 1) {
+      spoken[e.si] = 1;
+      speak('En ' + sayDist(e.stepDist) + ', ' + st.instruction.charAt(0).toLowerCase() + st.instruction.slice(1));
+    }
+  }
+  const secs = route.total ? route.dur * e.left / route.total : 0;
+  const eta = new Date(Date.now() + secs * 1000).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+  say((e.left / 1000).toFixed(1) + ' km · ' + Math.max(1, Math.round(secs / 60)) + ' min · llegada ' + eta +
+    (route.relaxed && (e.along < 300 || e.left < 300) ? ' · ojo: ' + route.relaxed + ' punto(s) junto al origen/destino sin evitar' : ''));
+}
+
+function arrive() {
+  speak('Has llegado a tu destino');
+  stopNav(true);
+  say('Has llegado a tu destino');
+}
+
+function startWatch() {
+  if (watchId !== null) return true;
+  if (!navigator.geolocation) { say('Tu navegador no admite ubicación'); return false; }
+  keepAwake();
+  watchId = navigator.geolocation.watchPosition(onFix, err => {
+    if (err.code === 1) { say('Permiso de ubicación denegado'); stopNav(); }
+    else say('Sin señal GPS…');
+  }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+  return true;
+}
+function stopWatch() {
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+  if (me) { me.remove(); meAcc.remove(); me = meAcc = null; }
+  if (wake) { wake.release().catch(() => {}); wake = null; }
+  following = true;
+}
+function stopNav(arrived) {
+  navOn = false; offCount = 0; spoken = {};
+  if (!arrived && 'speechSynthesis' in window) { try { speechSynthesis.cancel(); } catch (e) {} }
+  stopWatch();
+  updBtns();
+  if (!arrived) say('Navegación detenida');
+}
+
+$('go').onclick = () => {
+  if (navOn) return stopNav();
+  if (!B) return say('Indica primero el destino (B)');
+  if (!$('key').value.trim()) return say('Falta la clave (en Ajustes)');
+  navOn = true; following = true; offCount = 0; lastReroute = 0; spoken = {};
+  if (!startWatch()) { navOn = false; return; }
+  speak('Navegación iniciada'); // el gesto del toque desbloquea la voz en el móvil
+  say('Esperando tu posición…');
+  updBtns();
+  if (me) { map.setView(me.getLatLng(), 17); }
+};
+$('follow').onclick = () => {
+  if (watchId !== null) {
+    if (!following) { following = true; if (me) map.panTo(me.getLatLng()); return updBtns(); }
+    if (!navOn) { stopWatch(); updBtns(); say('Seguimiento detenido'); }
+    return;
+  }
+  following = true;
+  if (startWatch()) say('Buscando tu posición…');
+  updBtns();
+};
+// Si arrastras el mapa deja de centrarse en ti; el botón pasa a "Centrar"
+map.on('dragstart', () => { if (watchId !== null) { following = false; updBtns(); } });
+
+updBtns();
 loadMaps();
 </script>
 </body>
