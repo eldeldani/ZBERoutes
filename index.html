@@ -126,7 +126,7 @@ $('calc').onclick = async () => {
   const body = { coordinates: [[A.lng, A.lat], [B.lng, B.lat]] };
   if (pts.length) body.options = { avoid_polygons: { type: 'MultiPolygon', coordinates: squares(+$('rad').value || 40) } };
   try {
-    const r = await fetch('https://api.openrouteservice.org/v2/directions/driving-car/geojson', {
+    const r = await fetch('https://api.heigit.org/openrouteservice/v2/directions/driving-car/geojson', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': key },
       body: JSON.stringify(body)
