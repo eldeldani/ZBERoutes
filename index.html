@@ -27,7 +27,16 @@
 html,body{height:100%;margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
 body{display:flex;flex-direction:column}
 button{font:inherit;border:0;border-radius:12px;cursor:pointer;-webkit-tap-highlight-color:transparent}
-#map{flex:1;min-height:0;background:var(--bg)}
+#mapwrap{flex:1;min-height:0;position:relative;overflow:hidden;background:var(--bg)}
+#map{position:absolute;inset:0;background:var(--bg)}
+body.rot #map{transition:transform .6s linear}
+body.rot .leaflet-control-container{display:none}
+.fav-icon>*{transform:rotate(var(--ur,0deg));transition:transform .6s linear}
+.mapbtn{width:46px;height:46px;border-radius:50%;background:var(--bg);color:var(--fg);border:1px solid var(--chip);box-shadow:0 1px 6px #0006;font-size:20px;padding:0}
+#compass,#zctl,#attr{display:none;position:absolute;z-index:1000}
+body.nav #compass{display:block;left:10px;bottom:30px;width:auto;border-radius:23px;padding:0 14px;font-size:14px;font-weight:600}
+body.rot #zctl{display:flex;flex-direction:column;gap:8px;right:10px;bottom:30px}
+body.rot #attr{display:block;left:0;right:0;bottom:2px;text-align:center;font-size:10px;color:var(--muted);pointer-events:none}
 .leaflet-tile-pane{filter:var(--tiles)}
 .leaflet-popup-content{color:#1f2328}
 
@@ -70,6 +79,7 @@ button{font:inherit;border:0;border-radius:12px;cursor:pointer;-webkit-tap-highl
 #nav .ic{font-size:46px;line-height:1;min-width:54px;text-align:center}
 #nav .dist{font-size:28px;font-weight:700;line-height:1.1}
 #nav .txt{font-size:17px;line-height:1.25}
+#nav.warn{background:#c5221f}
 body.nav #nav{display:flex}
 body.nav #top,body.nav .idle{display:none}
 body.nav .big{min-height:60px;font-size:19px}
@@ -127,7 +137,12 @@ body.nav #msg{font-size:17px}
   <div id="sug"></div>
 </div>
 
-<div id="map"></div>
+<div id="mapwrap">
+  <div id="map"></div>
+  <button class="mapbtn" id="compass" aria-label="Cambiar orientación del mapa">🧭 Rumbo</button>
+  <div id="zctl"><button class="mapbtn" id="zin" aria-label="Acercar">＋</button><button class="mapbtn" id="zout" aria-label="Alejar">－</button></div>
+  <div id="attr">© OpenStreetMap</div>
+</div>
 
 <div id="panel">
   <div id="msg"></div>
@@ -136,6 +151,7 @@ body.nav #msg{font-size:17px}
     <button class="big sec idle" id="calc">Ver ruta</button>
   </div>
   <div class="tools">
+    <button class="tool idle" id="free"><i>🧭</i><span>Libre</span></button>
     <button class="tool idle" id="loc"><i>📍</i><span>Estoy aquí</span></button>
     <button class="tool idle" id="favs"><i>⭐</i><span>Favoritos</span></button>
     <button class="tool" id="follow"><i>🎯</i><span>Seguir</span></button>
@@ -280,6 +296,28 @@ function evalFix(rt, la, lo, acc) {
 const fmt = d => d < 15 ? 'Ahora' : d >= 1000 ? (d / 1000).toFixed(1).replace('.', ',') + ' km' : Math.round(d / 10) * 10 + ' m';
 const sayDist = d => d >= 1000 ? (d / 1000).toFixed(1).replace('.', ',') + ' kilómetros'
   : (d < 100 ? Math.round(d / 10) * 10 : Math.round(d / 50) * 50) + ' metros';
+// Rumbo inicial (0..360, 0 = norte) de a hacia b, y diferencia angular con signo (-180..180)
+function bearing(a, b) {
+  const p1 = a[0] * RAD, p2 = b[0] * RAD, dl = (b[1] - a[1]) * RAD;
+  const y = Math.sin(dl) * Math.cos(p2), x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return (Math.atan2(y, x) / RAD + 360) % 360;
+}
+const angDiff = (a, b) => ((b - a + 540) % 360) - 180;
+// Puntos por delante en la dirección de marcha: a menos de maxD, no detrás de ti y a menos de
+// max(40 m, 1,5 × precisión GPS) del eje de la marcha. Devuelve [{i, d, along, off}] del más cercano al más lejano.
+function camerasAhead(pts, la, lo, heading, acc, maxD = 200) {
+  const out = [], lat = Math.max(40, 1.5 * (acc || 0));
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (Math.abs(p[0] - la) > 0.003 || Math.abs(p[1] - lo) > 0.004) continue; // descarte rápido (> ~330 m)
+    const d = hav([la, lo], p);
+    if (d > maxD) continue;
+    const df = angDiff(heading, bearing([la, lo], p)) * RAD;
+    const along = d * Math.cos(df), off = Math.abs(d * Math.sin(df));
+    if (along > -10 && off <= lat) out.push({ i, d, along, off });
+  }
+  return out.sort((a, b) => a.along - b.along);
+}
 // ---- fin geometría ----
 
 // ---- enlaces ----
@@ -345,7 +383,7 @@ function parseGMaps(raw) {
 // ---- fin enlaces ----
 
 let pts = [], files = 0, A = null, B = null, mA = null, mB = null, lastRoute = null, route = null;
-let navOn = false, activeW = null, skipClickUntil = 0;
+let navOn = false, freeOn = false, activeW = null, skipClickUntil = 0;
 $('key').value = ls.get('key') || '';
 $('key').onchange = e => ls.set('key', e.target.value.trim());
 const DEFAULT_RESOLVER = ''; // URL de tu Worker de Cloudflare (ver worker/resolver.js); también se puede poner en Ajustes
@@ -573,7 +611,7 @@ $('favimp').onchange = async e => {
 // Mantener pulsado el mapa: guardar ese punto
 map.on('contextmenu', e => {
   skipClickUntil = Date.now() + 700;
-  if (!navOn) askFav(e.latlng, '');
+  if (!navOn && !freeOn) askFav(e.latlng, '');
 });
 ['a', 'b'].forEach(w => {
   $('f' + w).onclick = () => {
@@ -638,7 +676,7 @@ $('loc').onclick = () => { cancelAc(); clearSugg(); useHere('a'); };
 // Un toque en el mapa fija el campo en el que estabas escribiendo; si no, A y luego B
 map.on('click', e => {
   clearSugg();
-  if (navOn || Date.now() < skipClickUntil) return;
+  if (navOn || freeOn || Date.now() < skipClickUntil) return;
   const w = activeW || (!A ? 'a' : (!B ? 'b' : null));
   if (!w) return;
   mark(w, e.latlng);
@@ -888,6 +926,47 @@ $('voice').onclick = () => {
 // ---- Ubicación en tiempo real y navegación ----
 let watchId = null, me = null, meAcc = null, wake = null, following = true;
 let offCount = 0, lastReroute = 0, rerouting = false, spoken = {};
+let curHead = null, lastPos = null, northUp = false, rotOn = false, rotCum = 0, alerted = {};
+
+// Rumbo: el del GPS si te mueves; si no lo da, el calculado entre dos posiciones separadas >12 m
+function updHeading(la, lo, h, sp) {
+  if (typeof h === 'number' && !isNaN(h) && sp > 1.5) { curHead = h; lastPos = [la, lo]; }
+  else if (!lastPos) lastPos = [la, lo];
+  else if (hav(lastPos, [la, lo]) >= 12) { curHead = bearing(lastPos, [la, lo]); lastPos = [la, lo]; }
+}
+// Mapa girado en el sentido de la marcha: se gira un contenedor más grande (la diagonal) para que no se vean bordes
+const wrapEl = $('mapwrap'), mapEl = $('map');
+function lockMap(on) {
+  ['dragging', 'touchZoom', 'doubleClickZoom', 'scrollWheel'].forEach(k => { if (map[k]) map[k][on ? 'disable' : 'enable'](); });
+}
+function setRotation(deg) { // deg = rumbo que va arriba; null = norte arriba
+  const want = deg !== null && deg !== undefined;
+  if (want !== rotOn) {
+    rotOn = want;
+    document.body.classList.toggle('rot', rotOn);
+    if (rotOn) {
+      const W = wrapEl.clientWidth, H = wrapEl.clientHeight, D = Math.ceil(Math.hypot(W, H));
+      Object.assign(mapEl.style, { width: D + 'px', height: D + 'px', left: (W - D) / 2 + 'px', top: (H - D) / 2 + 'px', right: 'auto', bottom: 'auto' });
+      rotCum = deg;
+    } else {
+      ['width', 'height', 'left', 'top', 'right', 'bottom', 'transform'].forEach(k => mapEl.style[k] = '');
+      document.documentElement.style.removeProperty('--ur');
+    }
+    lockMap(rotOn);
+    map.invalidateSize({ animate: false });
+    updBtns();
+  }
+  if (!rotOn) return;
+  const d = angDiff(((rotCum % 360) + 360) % 360, deg);
+  if (Math.abs(d) < 2 && mapEl.style.transform) return; // evita temblores
+  rotCum += d;
+  mapEl.style.transform = 'rotate(' + (-rotCum) + 'deg)';
+  document.documentElement.style.setProperty('--ur', rotCum + 'deg'); // los iconos giran al revés y se ven derechos
+}
+function orient() { setRotation((navOn || freeOn) && !northUp && curHead !== null ? curHead : null); }
+$('compass').onclick = () => { northUp = rotOn; orient(); if (northUp) say('Mapa con el norte arriba'); else say('Mapa orientado en tu sentido de la marcha'); };
+$('zin').onclick = () => map.zoomIn();
+$('zout').onclick = () => map.zoomOut();
 const ARROW = { 0: '⬅', 1: '➡', 2: '↙', 3: '↘', 4: '↖', 5: '↗', 6: '⬆', 7: '⟳', 8: '⟳', 9: '↩', 10: '⚑', 11: '⬆', 12: '↖', 13: '↗' };
 const meIcon = L.divIcon({
   className: 'me-icon', iconSize: [28, 28], iconAnchor: [14, 14],
@@ -902,16 +981,18 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function updBtns() {
-  document.body.classList.toggle('nav', navOn);
-  $('go').textContent = navOn ? 'Parar' : 'Navegar';
-  $('go').className = 'big' + (navOn ? ' stop' : '');
+  const active = navOn || freeOn;
+  document.body.classList.toggle('nav', active);
+  $('go').textContent = active ? 'Parar' : 'Navegar';
+  $('go').className = 'big' + (active ? ' stop' : '');
+  $('compass').textContent = rotOn ? '🧭 Rumbo' : '🧭 Norte';
   const f = $('follow');
-  f.style.display = (navOn && following) ? 'none' : '';
+  f.style.display = (active && following) ? 'none' : '';
   f.querySelector('span').textContent = watchId === null ? 'Seguir' : (!following ? 'Centrar' : 'Siguiendo');
   f.classList.toggle('on', watchId !== null && following);
 }
 
-function drawMe(ll, acc, heading, speed) {
+function drawMe(ll, acc, heading) {
   if (!me) {
     meAcc = L.circle(ll, { radius: acc, color: '#1a73e8', weight: 1, fillOpacity: .1, interactive: false }).addTo(map);
     me = L.marker(ll, { icon: meIcon, interactive: false, zIndexOffset: 1000 }).addTo(map);
@@ -923,7 +1004,7 @@ function drawMe(ll, acc, heading, speed) {
   }
   const el = me.getElement() && me.getElement().querySelector('.mer');
   if (el) {
-    const ok = typeof heading === 'number' && !isNaN(heading) && speed > 1;
+    const ok = typeof heading === 'number' && !isNaN(heading);
     el.style.transform = ok ? 'rotate(' + heading + 'deg)' : '';
     el.querySelector('.hd').style.display = ok ? '' : 'none';
   }
@@ -931,8 +1012,11 @@ function drawMe(ll, acc, heading, speed) {
 
 function onFix(p) {
   const la = p.coords.latitude, lo = p.coords.longitude, acc = p.coords.accuracy || 0;
-  drawMe(L.latLng(la, lo), acc, p.coords.heading, p.coords.speed);
+  updHeading(la, lo, p.coords.heading, p.coords.speed);
+  drawMe(L.latLng(la, lo), acc, curHead);
+  orient();
   if (navOn) navStep(la, lo, acc);
+  else if (freeOn) freeStep(la, lo, acc, p.coords.speed);
   else if (watchId !== null && $('msg').textContent === 'Buscando tu posición…') say('Siguiendo tu ubicación');
 }
 
@@ -984,6 +1068,33 @@ function navStep(la, lo, acc) {
     (route.relaxed && (e.along < 300 || e.left < 300) ? ' · ojo: ' + route.relaxed + ' punto(s) junto al origen/destino sin evitar' : ''));
 }
 
+// Navegación libre: sin A ni B; avisa de los puntos a evitar que tienes por delante a menos de 200 m
+function setFree(ic, dist, txt, warn) {
+  $('nic').textContent = ic; $('nd').textContent = dist; $('nt').textContent = txt;
+  $('nav').classList.toggle('warn', !!warn);
+}
+function freeStep(la, lo, acc, sp) {
+  const kmh = typeof sp === 'number' && sp > 0 ? Math.round(sp * 3.6) : 0;
+  for (const k of Object.keys(alerted)) if (hav([la, lo], pts[k]) > 300) delete alerted[k]; // ya lejos: podrá avisar otra vez
+  if (curHead === null) {
+    setFree('🧭', '', 'Muévete para detectar tu rumbo', false);
+    return say('Navegación libre · ' + kmh + ' km/h');
+  }
+  const ahead = camerasAhead(pts, la, lo, curHead, acc);
+  if (!ahead.length) {
+    setFree('🧭', '', 'Sin cámaras a menos de 200 m por delante', false);
+    return say('Navegación libre · ' + kmh + ' km/h · ' + (pts.length ? pts.length + ' puntos vigilados' : 'no hay puntos cargados'));
+  }
+  const n = ahead[0], fresh = ahead.filter(a => !alerted[a.i]);
+  setFree('⚠️', fmt(n.d), 'Cámara por delante' + (ahead.length > 1 ? ' (+' + (ahead.length - 1) + ' más)' : ''), true);
+  ahead.forEach(a => { alerted[a.i] = true; });
+  if (fresh.length) {
+    speak('Atención, cámara a ' + sayDist(fresh[0].d));
+    try { if (navigator.vibrate) navigator.vibrate([300, 150, 300]); } catch (e) {}
+  }
+  say('⚠ Cámara a ' + fmt(n.d) + ' por delante · ' + kmh + ' km/h');
+}
+
 function arrive() {
   speak('Has llegado a tu destino');
   stopNav(true);
@@ -1005,22 +1116,24 @@ function stopWatch() {
   watchId = null;
   if (me) { me.remove(); meAcc.remove(); me = meAcc = null; }
   if (wake) { wake.release().catch(() => {}); wake = null; }
-  following = true;
+  following = true; curHead = null; lastPos = null; alerted = {};
 }
 function stopNav(arrived) {
-  navOn = false; offCount = 0; spoken = {};
+  navOn = false; freeOn = false; offCount = 0; spoken = {};
+  $('nav').classList.remove('warn');
   if (!arrived && 'speechSynthesis' in window) { try { speechSynthesis.cancel(); } catch (e) {} }
   stopWatch();
+  setRotation(null); // updBtns se llama dentro si cambia; por si no
   updBtns();
   if (!arrived) say('Navegación detenida');
 }
 
 $('go').onclick = () => {
-  if (navOn) return stopNav();
+  if (navOn || freeOn) return stopNav();
   if (!B) return say('Indica primero el destino (B)');
   if (!$('key').value.trim()) return say('Falta la clave (en Ajustes)');
   cancelAc(); clearSugg();
-  navOn = true; following = true; offCount = 0; lastReroute = 0; spoken = {};
+  navOn = true; northUp = false; following = true; offCount = 0; lastReroute = 0; spoken = {};
   if (!startWatch()) { navOn = false; return; }
   speak('Navegación iniciada'); // el gesto del toque desbloquea la voz en el móvil
   say('Esperando tu posición…');
@@ -1030,12 +1143,23 @@ $('go').onclick = () => {
 $('follow').onclick = () => {
   if (watchId !== null) {
     if (!following) { following = true; if (me) map.panTo(me.getLatLng()); return updBtns(); }
-    if (!navOn) { stopWatch(); updBtns(); say('Seguimiento detenido'); }
+    if (!navOn && !freeOn) { stopWatch(); updBtns(); say('Seguimiento detenido'); }
     return;
   }
   following = true;
   if (startWatch()) say('Buscando tu posición…');
   updBtns();
+};
+$('free').onclick = () => {
+  if (navOn || freeOn) return;
+  cancelAc(); clearSugg();
+  freeOn = true; northUp = false; following = true; alerted = {};
+  if (!startWatch()) { freeOn = false; return; }
+  speak('Navegación libre activada'); // el toque desbloquea la voz en el móvil
+  setFree('🧭', '', 'Navegación libre', false);
+  say(pts.length ? 'Navegación libre: esperando tu posición…' : 'Navegación libre, pero no hay puntos cargados');
+  updBtns();
+  if (me) map.setView(me.getLatLng(), 17);
 };
 // Si arrastras el mapa deja de centrarse en ti; el botón pasa a "Centrar"
 map.on('dragstart', () => { if (watchId !== null) { following = false; updBtns(); } });

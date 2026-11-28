@@ -20,7 +20,7 @@ const LSTUB = `(function(){
   L.popup = () => { window.__popups++; return chain(); };
   L.control = { zoom: chain };
   L.circle = () => { const o = chain(); o.setLatLng = () => o; o.setRadius = () => o; o.remove = () => {}; return o; };
-  L.map = () => { const m = chain(); m.getCenter = () => ({ lat: 41.39, lng: 2.17 });
+  L.map = () => { const m = chain(); window.__lock = []; ['dragging','touchZoom','doubleClickZoom','scrollWheel'].forEach(k => m[k] = { enable: () => window.__lock.push(k + ':on'), disable: () => window.__lock.push(k + ':off') }); m.zoomIn = () => { window.__zoom = (window.__zoom || 0) + 1; }; m.zoomOut = () => { window.__zoom = (window.__zoom || 0) - 1; }; m.getCenter = () => ({ lat: 41.39, lng: 2.17 });
     m.setView = (ll, z) => { window.__views.push([ll, z]); return m; };
     m.on = (ev, fn) => { window.__h[ev] = fn; return m; }; return m; };
   L.marker = (ll, opts) => { const el = document.createElement('div'); el.innerHTML = '<div class="mer"><svg><path class="hd"></path></svg></div>';
@@ -448,9 +448,90 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   assert.strictEqual(sh.method, 'GET'); assert.strictEqual(sh.params.text, 'text');
   console.log('L10) Compartir a la app (share target) + manifest: OK');
 
+
+  // ---- Navegación libre + mapa en el sentido de la marcha ----
+  const frTr = () => page.$eval('#map', el => el.style.transform);
+  const frRot = () => frTr().then(t => { const m = t.match(/rotate\((-?[\d.]+)deg\)/); return m ? -parseFloat(m[1]) : null; });
+  const frCams = async () => (await spoken()).filter(t => /^Atención, cámara a/.test(t));
+  const hasRot = () => page.evaluate(() => document.body.classList.contains('rot'));
+  const warn = () => page.$eval('#nav', el => el.classList.contains('warn'));
+  await page.evaluate(() => { window.__spoken.length = 0; });
+  const fr0 = reqs.length;
+  await page.click('#free');
+  assert(await nav() && await page.evaluate(() => window.__watching), 'modo libre activo con GPS');
+  assert.strictEqual(await txt('go'), 'Parar'); assert(/Navegación libre/.test(await txt('nt')));
+  assert((await spoken()).includes('Navegación libre activada'));
+  assert.strictEqual(await page.isVisible('#free'), false, 'el botón Libre se oculta en marcha');
+  console.log('FL1) Modo libre: sin A/B, banner, voz y GPS activos: OK');
+
+  // sin rumbo conocido todavía: pide moverse
+  await emit(...at(-400), 8, null, null);
+  assert(/Muévete para detectar/.test(await txt('nt'))); assert.strictEqual(await hasRot(), false);
+  // rumbo calculado por desplazamiento (el GPS no da heading): >12 m hacia el este
+  await emit(...at(-380), 8, null, null);
+  assert(/Sin cámaras|Cámara/.test(await txt('nt'))); assert.strictEqual(await hasRot(), true);
+  assert(Math.abs((await frRot()) - 90) < 2, 'mapa girado al este: ' + await frTr());
+  console.log('FL2) Sin heading del GPS: rumbo por desplazamiento y mapa girado a', await frRot() + '°');
+
+  // lejos de todo (>200 m): sin aviso
+  await emit(...at(-300), 8, 90, 10);
+  assert.strictEqual(await warn(), false); assert.strictEqual((await frCams()).length, 0);
+  // a 190 m de una cámara por delante: aviso en banner (rojo) y por voz, una sola vez
+  await emit(...at(-190), 8, 90, 10);
+  assert.strictEqual(await warn(), true, 'banner en rojo'); assert(/Cámara por delante/.test(await txt('nt')));
+  const frD = parseInt((await txt('nd')).replace(/\D/g, ''), 10); assert(frD <= 200 && frD > 50, 'distancia mostrada: ' + await txt('nd'));
+  assert.strictEqual((await frCams()).length, 1, JSON.stringify(await spoken()));
+  assert(/⚠ Cámara a/.test(await txt('msg')));
+  await emit(...at(-120), 8, 90, 10); await emit(...at(-60), 8, 90, 10);
+  assert.strictEqual((await frCams()).length, 1, 'no repite el aviso de la misma cámara');
+  console.log('FL3) Cámara a <200 m por delante: aviso rojo + voz una vez:', await txt('nd'), await txt('nt'));
+
+  // cámara ya pasada / en sentido contrario: sin aviso
+  await emit(...at(60), 8, 90, 10); await emit(...at(120), 8, 90, 10);
+  assert(/Sin cámaras|Cámara/.test(await txt('nt')));
+  await page.evaluate(() => { window.__spoken.length = 0; });
+  await emit(...at(-170), 8, 270, 10); await emit(...at(-175), 8, 270, 10);
+  assert.strictEqual((await frCams()).length, 0, 'yendo hacia el otro lado no avisa de la cámara que queda detrás');
+  console.log('FL4) Sin avisos de cámaras ya pasadas o a la espalda: OK');
+
+  // orientación: botón de brújula (norte arriba <-> rumbo arriba) y zoom propio
+  await emit(...at(-300), 8, 90, 10);
+  assert.strictEqual(await hasRot(), true); assert(/Rumbo/.test(await txt('compass')));
+  await page.click('#compass');
+  assert.strictEqual(await hasRot(), false); assert.strictEqual(await frTr(), ''); assert(/Norte/.test(await txt('compass')));
+  await emit(...at(-290), 8, 90, 10); assert.strictEqual(await hasRot(), false, 'con norte arriba no vuelve a girar');
+  await page.click('#compass'); assert.strictEqual(await hasRot(), true);
+  await page.click('#zin'); await page.click('#zout'); await page.click('#zin');
+  assert.strictEqual(await page.evaluate(() => window.__zoom), 1);
+  const lk = await page.evaluate(() => window.__lock);
+  assert(lk.includes('dragging:off') && lk.includes('dragging:on'), 'arrastre bloqueado al girar y liberado al volver al norte: ' + lk.join());
+  // hacia el norte: el contenedor gira -rumbo
+  await emit(...at(-100, 0), 8, 0, 10); assert(Math.abs(((await frRot()) + 360) % 360) < 3 || Math.abs((await frRot()) - 360) < 3, 'rumbo norte: ' + await frTr());
+  console.log('FL5) Brújula Rumbo/Norte, zoom propio y arrastre bloqueado al girar: OK');
+
+  // parar: todo vuelve a la normalidad
+  await page.click('#go');
+  assert.strictEqual(await nav(), false); assert.strictEqual(await hasRot(), false); assert.strictEqual(await frTr(), '');
+  assert.strictEqual(await warn(), false); assert.strictEqual(await page.evaluate(() => window.__watching), false);
+  assert.strictEqual(reqs.length, fr0, 'el modo libre no gasta peticiones de ruta');
+  // al volver a empezar, se re-arman los avisos
+  await page.evaluate(() => { window.__spoken.length = 0; });
+  await page.click('#free'); await emit(...at(-210), 8, 90, 10); await emit(...at(-190), 8, 90, 10);
+  assert.strictEqual((await frCams()).length, 1, 're-aviso tras reiniciar');
+  await page.click('#go');
+  console.log('FL6) Parar restaura mapa/banner/GPS, sin peticiones de ruta; reinicio re-arma avisos: OK');
+
+  // navegación con ruta: el mapa también gira con el rumbo
+  await page.fill('#qa', ''); await clearAll(); await mapClick(41.4, 2.15); await mapClick(41.42, 2.19);
+  await page.click('#go'); await emit(START.lat, START.lon, 8, 90, 13);
+  await page.waitForFunction(() => /km ·/.test(document.getElementById('msg').textContent));
+  assert.strictEqual(await hasRot(), true); assert(Math.abs((await frRot()) - 90) < 2);
+  await page.click('#go'); assert.strictEqual(await hasRot(), false);
+  console.log('FL7) Navegación con ruta: mapa orientado al rumbo y restaurado al parar: OK');
+
   const real = errors.filter(e => !/status of (404|502)/.test(e)), n404 = errors.length - real.length;
   assert.deepStrictEqual(real, [], 'errores en la página: ' + real.join(' | '));
-  assert.strictEqual(n404, 3, 'solo los 404 simulados (2 junto a cámaras) y el 502 del resolvedor');
+  assert.strictEqual(n404, 4, 'solo los 404 simulados (2 junto a cámaras) y el 502 del resolvedor');
 
   // Capturas para revisar el aspecto (el mapa sale vacío porque Leaflet está simulado)
   await page.click('#xa'); await page.click('#xb');

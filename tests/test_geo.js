@@ -1,5 +1,5 @@
 const fs = require('fs'), assert = require('assert');
-const G = new Function(fs.readFileSync(__dirname + '/.build/geo.js', 'utf8') + '; return { hav, squares, buildRoute, project, evalFix, fmt, sayDist };')();
+const G = new Function(fs.readFileSync(__dirname + '/.build/geo.js', 'utf8') + '; return { hav, squares, buildRoute, project, evalFix, fmt, sayDist, bearing, angDiff, camerasAhead };')();
 const { hav, squares, buildRoute, evalFix, fmt, sayDist } = G;
 
 // Ruta sintética (formato ORS geojson): 2 km hacia el este, giro, 1 km hacia el norte. Puntos cada ~50 m.
@@ -63,3 +63,31 @@ assert.strictEqual(sq.length, 5); assert.deepStrictEqual(sq[0], sq[4]);
 const side = hav([sq[0][1], sq[0][0]], [sq[1][1], sq[1][0]]); assert(Math.abs(side - 80) < 1, 'lado ' + side);
 
 console.log('TODOS LOS TESTS DE NAVEGACIÓN OK');
+
+// ---- Cámaras por delante (navegación libre) ----
+{
+  const { bearing, angDiff, camerasAhead } = G;
+  const m = (la0, lo0, dn, de) => [la0 + dn / 111320, lo0 + de / (111320 * Math.cos(la0 * Math.PI / 180))]; // desplaza norte/este en metros
+  const O = [41.39, 2.17];
+  const t = (c, msg) => assert(c, msg);
+  t(Math.abs(bearing(O, m(...O, 100, 0)) - 0) < 0.1 && Math.abs(bearing(O, m(...O, 0, 100)) - 90) < 0.1 && Math.abs(bearing(O, m(...O, -100, 0)) - 180) < 0.1 && Math.abs(bearing(O, m(...O, 0, -100)) - 270) < 0.1, 'rumbos cardinales');
+  t(angDiff(350, 10) === 20 && angDiff(10, 350) === -20 && Math.abs(angDiff(0, 180)) === 180, 'angDiff');
+  const east = [m(...O, 0, 150)], head = 90;
+  let r = camerasAhead(east, ...O, head, 8);
+  t(r.length === 1 && Math.abs(r[0].d - 150) < 1, 'cámara de frente a 150 m');
+  t(camerasAhead([m(...O, 0, 210)], ...O, head, 8).length === 0, 'a 210 m no avisa');
+  t(camerasAhead([m(...O, 0, 199)], ...O, head, 8).length === 1, 'a 199 m avisa');
+  t(camerasAhead([m(...O, 0, -150)], ...O, head, 8).length === 0, 'detrás no avisa');
+  t(camerasAhead([m(...O, 150, 0)], ...O, head, 8).length === 0, 'a un lado (perpendicular) no avisa');
+  t(camerasAhead([m(...O, 30, 150)], ...O, head, 8).length === 1, 'desviada 30 m del eje: avisa');
+  t(camerasAhead([m(...O, 80, 150)], ...O, head, 8).length === 0, 'desviada 80 m del eje: no avisa');
+  t(camerasAhead([m(...O, 55, 150)], ...O, head, 40).length === 1, 'con GPS impreciso (40 m) el margen lateral crece');
+  t(camerasAhead([m(...O, 0, -5)], ...O, head, 8).length === 1, 'recién pasada (5 m detrás) sigue marcada');
+  t(camerasAhead([m(...O, 0, -30)], ...O, head, 8).length === 0, 'ya pasada (30 m detrás) no');
+  t(camerasAhead(east, ...O, 270, 8).length === 0, 'yendo en sentido contrario no avisa');
+  const many = [m(...O, 0, 180), m(...O, 5, 60), m(...O, 0, 400), [50, 10]];
+  r = camerasAhead(many, ...O, head, 8);
+  t(r.length === 2 && r[0].i === 1 && r[1].i === 0, 'ordenadas de más cerca a más lejos, ignora lejanas');
+  t(camerasAhead([], ...O, head, 8).length === 0, 'sin puntos');
+  console.log('camerasAhead OK');
+}

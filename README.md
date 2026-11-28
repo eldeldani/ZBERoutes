@@ -9,6 +9,8 @@ Aplicación web para el móvil que calcula rutas de A a B **evitando los puntos 
 - **Evita los puntos** de los archivos `maps/*.kml` y `.kmz`: se carga todo lo que haya en esa carpeta. También puedes añadir archivos a mano desde Ajustes.
 - **Origen y destino** por dirección (con autocompletado mientras escribes), tocando el mapa o con tu posición. Se pueden intercambiar.
 - **Navegación en directo**: tu posición en el mapa, instrucciones giro a giro, avisos de voz, recálculo si te sales de la ruta y aviso de llegada. Mantiene la pantalla encendida.
+- **Navegación libre** (botón 🧭 Libre): sin origen ni destino, sigue tu posición y **avisa por voz y con el banner en rojo** si tienes un punto a evitar por delante a menos de 200 m. Solo cuenta lo que está en tu sentido de marcha (no lo que queda detrás ni a un lado) y no repite el aviso de la misma cámara.
+- **Mapa en el sentido de la marcha**: en navegación (con ruta o libre) el mapa gira para que tu rumbo quede siempre arriba. El botón 🧭 Rumbo/Norte vuelve al norte arriba y al revés. Con el mapa girado se bloquea el arrastre y se usan los botones ＋ －.
 - **Favoritos** (casa, parking…): se guardan en el navegador, se pueden renombrar, exportar e importar. Pulsación larga en el mapa para guardar un punto.
 - **Importar desde Google Maps**: pega un enlace de ruta o de un sitio en el campo de origen o destino. La app lee el origen y el destino y calcula su propia ruta evitando los puntos. Las paradas intermedias se ignoran, y se te avisa de cuántas.
 - **Exportar GPX**, tema claro/oscuro y **app instalable** (PWA). En Chrome también aparece en Compartir de Google Maps.
