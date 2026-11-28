@@ -15,13 +15,13 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
 :root{color-scheme:light dark;--bg:#f4f6f8;--card:#fff;--fg:#1f2328;--muted:#5f6b7a;--line:#e4e7eb;--chip:#eef1f5;
-  --pri:#1a73e8;--on-pri:#fff;--danger:#d93025;--tiles:none;--shadow:0 2px 12px rgba(0,0,0,.25)}
+  --pri:#1a73e8;--on-pri:#fff;--danger:#d93025;--tiles:contrast(1.18) saturate(1.35) brightness(.97);--shadow:0 2px 12px rgba(0,0,0,.25)}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#17181a;--card:#25272b;--fg:#e8eaed;--muted:#a1a8b3;
   --line:#3a3d42;--chip:#34373c;--pri:#8ab4f8;--on-pri:#0b1b33;--danger:#f28b82;
-  --tiles:invert(1) hue-rotate(180deg) brightness(.92) contrast(.9)}}
+  --tiles:invert(1) hue-rotate(180deg) brightness(.95) contrast(1) saturate(1.2)}}
 :root[data-theme=dark]{color-scheme:dark;--bg:#17181a;--card:#25272b;--fg:#e8eaed;--muted:#a1a8b3;
   --line:#3a3d42;--chip:#34373c;--pri:#8ab4f8;--on-pri:#0b1b33;--danger:#f28b82;
-  --tiles:invert(1) hue-rotate(180deg) brightness(.92) contrast(.9)}
+  --tiles:invert(1) hue-rotate(180deg) brightness(.95) contrast(1) saturate(1.2)}
 :root[data-theme=light]{color-scheme:light}
 [hidden]{display:none!important}
 html,body{height:100%;margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
@@ -392,7 +392,7 @@ $('resolver').onchange = e => ls.set('resolver', e.target.value.trim());
 
 const map = L.map('map', { zoomControl: false }).setView([41.39, 2.17], 11);
 L.control.zoom({ position: 'bottomright' }).addTo(map);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, detectRetina: true, attribution: '© OpenStreetMap' }).addTo(map);
 new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 const avoidLayer = L.layerGroup().addTo(map), routeLayer = L.layerGroup().addTo(map), favLayer = L.layerGroup().addTo(map);
 
@@ -878,7 +878,8 @@ function showRoute(f, fit) {
   route = buildRoute(f);
   route.relaxed = f.relaxed || 0;
   routeLayer.clearLayers();
-  const g = L.geoJSON(f, { style: { color: '#1a73e8', weight: 6 } }).addTo(routeLayer);
+  L.geoJSON(f, { style: { color: '#fff', weight: 11, opacity: .9 }, interactive: false }).addTo(routeLayer); // borde blanco: la ruta destaca sobre las calles
+  const g = L.geoJSON(f, { style: { color: '#1a73e8', weight: 6 }, interactive: false }).addTo(routeLayer);
   if (fit) map.fitBounds(g.getBounds(), { paddingTopLeft: [10, 130], paddingBottomRight: [10, 10] });
   const s = f.properties.summary;
   say((s.distance / 1000).toFixed(1) + ' km · ' + Math.round(s.duration / 60) + ' min' +
