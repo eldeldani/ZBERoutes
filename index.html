@@ -207,6 +207,7 @@ body.nav #msg{font-size:17px}
       <label class="lb2" for="kml">Añadir KML/KMZ a mano</label>
       <input class="inp" id="kml" type="file" accept=".kml,.kmz,.xml" multiple>
       <div class="hint" id="count"></div>
+      <div class="hint" id="ver"></div>
     </section>
   </div>
 </div>
@@ -1165,6 +1166,8 @@ $('free').onclick = () => {
 // Si arrastras el mapa deja de centrarse en ti; el botón pasa a "Centrar"
 map.on('dragstart', () => { if (watchId !== null) { following = false; updBtns(); } });
 
+const BUILD = '2026-11-28 · calles nítidas + navegación libre'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
+$('ver').textContent = 'Versión: ' + BUILD;
 updBtns();
 setVoiceBtn();
 drawFavs();
