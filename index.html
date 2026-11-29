@@ -90,6 +90,13 @@ body.rot #attr{display:block;left:0;right:0;bottom:2px;text-align:center;font-si
 #nav .dist{font-size:28px;font-weight:700;line-height:1.1}
 #nav .txt{font-size:17px;line-height:1.25}
 #nav.warn{background:#c5221f}
+#nav.soft{background:rgba(32,33,36,.93);padding-top:max(6px,env(safe-area-inset-top));padding-bottom:6px;gap:10px}
+#nav.soft .ic{font-size:26px;min-width:34px}
+#nav.soft .dist{font-size:20px}
+#nav.soft .txt{font-size:14px}
+body.free #nav:not(.soft):not(.warn){display:none}
+#detour{display:none;margin-left:auto;flex:none;background:#fff;color:#1f2328;font-weight:700;font-size:15px;padding:9px 14px;border-radius:20px}
+body.free #nav.soft #detour,body.free #nav.warn #detour{display:block}
 body.nav #nav{display:flex}
 body.nav #top,body.nav .idle{display:none}
 body.nav .big{min-height:60px;font-size:19px}
@@ -126,6 +133,7 @@ body.nav #msg{font-size:17px}
 <div id="nav">
   <div class="ic" id="nic">⬆</div>
   <div><div class="dist" id="nd"></div><div class="txt" id="nt"></div></div>
+  <button id="detour" hidden>Desvío</button>
 </div>
 
 <div id="top">
@@ -327,9 +335,10 @@ const angDiff = (a, b) => ((b - a + 540) % 360) - 180;
 // max(40 m, 1,5 × precisión GPS) del eje de la marcha. Devuelve [{i, d, along, off}] del más cercano al más lejano.
 function camerasAhead(pts, la, lo, heading, acc, maxD = 200) {
   const out = [], lat = Math.max(40, 1.5 * (acc || 0));
+  const dLa = maxD * 1.1 / 111320, dLo = dLa / Math.max(0.2, Math.cos(la * RAD)); // descarte rápido (fuera de maxD seguro)
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
-    if (Math.abs(p[0] - la) > 0.003 || Math.abs(p[1] - lo) > 0.004) continue; // descarte rápido (> ~330 m)
+    if (Math.abs(p[0] - la) > dLa || Math.abs(p[1] - lo) > dLo) continue;
     const d = hav([la, lo], p);
     if (d > maxD) continue;
     const df = angDiff(heading, bearing([la, lo], p)) * RAD;
@@ -1096,7 +1105,7 @@ $('tilt').onclick = () => {
   say(tiltOn ? 'Vista 3D' : 'Vista 2D');
 };
 new ResizeObserver(() => { if (rotOn) applyGeom(); }).observe(wrapEl); // si el panel cambia de altura, tu posición sigue al 72 %
-function orient() { setRotation((navOn || freeOn) && !northUp && curHead !== null ? curHead : null); }
+function orient() { setRotation((navOn || freeOn) && !northUp ? (curHead !== null ? curHead : (rotOn ? rotCum : 0)) : null); } // sin rumbo aún: norte arriba, pero con tu posición ya abajo
 $('compass').onclick = () => { northUp = rotOn; orient(); if (northUp) say('Mapa con el norte arriba'); else say('Mapa orientado en tu sentido de la marcha'); };
 $('zin').onclick = () => map.zoomIn();
 $('zout').onclick = () => map.zoomOut();
@@ -1116,6 +1125,7 @@ document.addEventListener('visibilitychange', () => {
 function updBtns() {
   const active = navOn || freeOn;
   document.body.classList.toggle('nav', active);
+  document.body.classList.toggle('free', freeOn);
   $('go').textContent = active ? 'Parar' : 'Navegar';
   $('go').className = 'big' + (active ? ' stop' : '');
   $('compass').textContent = rotOn ? '🧭 Rumbo' : '🧭 Norte';
@@ -1208,25 +1218,31 @@ function navStep(la, lo, acc) {
 }
 
 // Navegación libre: sin A ni B; avisa de los puntos a evitar que tienes por delante a menos de 200 m
-function setFree(ic, dist, txt, warn) {
-  $('nic').textContent = ic; $('nd').textContent = dist; $('nt').textContent = txt;
-  $('nav').classList.toggle('warn', !!warn);
+let curCam = null, softSeen = {}, detour = false, detouring = false;
+function setFree(kind, ic, dist, txt, cam) { // kind: 'warn' (rojo, <200 m), 'soft' (discreto, <500 m) o null (banner oculto)
+  const nv = $('nav');
+  nv.classList.toggle('warn', kind === 'warn'); nv.classList.toggle('soft', kind === 'soft');
+  if (kind) { $('nic').textContent = ic; $('nd').textContent = dist; $('nt').textContent = txt; }
+  curCam = kind ? cam : null;
+  $('detour').hidden = !(kind && cam && cam.d > 120); // a menos de ~120 m ya no hay tiempo de desviarse
 }
 function freeStep(la, lo, acc, sp) {
   const kmh = typeof sp === 'number' && sp > 0 ? Math.round(sp * 3.6) : 0;
-  for (const k of Object.keys(alerted)) if (hav([la, lo], pts[k]) > 300) delete alerted[k]; // ya lejos: podrá avisar otra vez
-  if (curHead === null) {
-    setFree('🧭', '', 'Muévete para detectar tu rumbo', false);
-    return say('Navegación libre · ' + kmh + ' km/h');
+  for (const k of Object.keys(alerted)) if (hav([la, lo], pts[k]) > 300) delete alerted[k];   // ya lejos: podrá avisar otra vez
+  for (const k of Object.keys(softSeen)) if (hav([la, lo], pts[k]) > 650) delete softSeen[k];
+  const info = 'Navegación libre · ' + kmh + ' km/h';
+  if (curHead === null) { setFree(null); return say(info + ' · muévete para detectar el rumbo'); }
+  const ahead = camerasAhead(pts, la, lo, curHead, acc, 500);
+  if (!ahead.length) { setFree(null); return say(info); }
+  const n = ahead[0];
+  if (n.d > 200) { // aviso discreto: banner pequeño con la opción de desvío, sin voz
+    setFree('soft', '⚠️', fmt(n.d), 'Cámara por delante', n);
+    if (!softSeen[n.i]) { softSeen[n.i] = true; try { if (navigator.vibrate) navigator.vibrate(120); } catch (e) {} }
+    return say(info);
   }
-  const ahead = camerasAhead(pts, la, lo, curHead, acc);
-  if (!ahead.length) {
-    setFree('🧭', '', 'Sin cámaras a menos de 200 m por delante', false);
-    return say('Navegación libre · ' + kmh + ' km/h · ' + (pts.length ? pts.length + ' puntos vigilados' : 'no hay puntos cargados'));
-  }
-  const n = ahead[0], fresh = ahead.filter(a => !alerted[a.i]);
-  setFree('⚠️', fmt(n.d), 'Cámara por delante' + (ahead.length > 1 ? ' (+' + (ahead.length - 1) + ' más)' : ''), true);
-  ahead.forEach(a => { alerted[a.i] = true; });
+  const near = ahead.filter(a => a.d <= 200), fresh = near.filter(a => !alerted[a.i]);
+  setFree('warn', '⚠️', fmt(n.d), 'Cámara por delante' + (near.length > 1 ? ' (+' + (near.length - 1) + ' más)' : ''), n);
+  near.forEach(a => { alerted[a.i] = true; softSeen[a.i] = true; });
   if (fresh.length) {
     speak('Atención, cámara a ' + sayDist(fresh[0].d));
     try { if (navigator.vibrate) navigator.vibrate([300, 150, 300]); } catch (e) {}
@@ -1234,7 +1250,38 @@ function freeStep(la, lo, acc, sp) {
   say('⚠ Cámara a ' + fmt(n.d) + ' por delante · ' + kmh + ' km/h');
 }
 
+// Desvío: ruta desde donde estás hasta un punto 400 m más allá de la cámara en tu sentido, evitando todos los puntos.
+// Al llegar a ese punto se vuelve solo a la navegación libre.
+async function startDetour() {
+  const cam = curCam;
+  if (!cam || detouring || !freeOn || !lastFix) return;
+  if (!$('key').value.trim()) return say('Falta la clave (en Ajustes)');
+  detouring = true; $('detour').hidden = true; say('Buscando desvío…');
+  try {
+    const c = pts[cam.i], h = curHead * RAD;
+    const target = L.latLng(c[0] + 400 * Math.cos(h) / 111320, c[1] + 400 * Math.sin(h) / (111320 * Math.cos(c[0] * RAD)));
+    const f = (await fetchRoute(L.latLng(lastFix.la, lastFix.lo), target, false))[0];
+    if (f.relaxed) throw new Error('no hay un desvío fiable');
+    if (!freeOn) return; // mientras tanto has parado
+    mark('b', target); $('qb').value = 'Fin del desvío';
+    showRoute(f, false);
+    freeOn = false; navOn = true; detour = true; offCount = 0; lastReroute = Date.now(); spoken = {}; setFree(null);
+    updBtns();
+    speak('Desvío para evitar la cámara');
+    if (lastFix) navStep(lastFix.la, lastFix.lo, 10); // rellena el banner de giros ya
+    say('Desvío: ' + (f.properties.summary.distance / 1000).toFixed(1) + ' km · ' + Math.round(f.properties.summary.duration / 60) + ' min');
+  } catch (e) { say('Sin desvío: ' + e.message); }
+  finally { detouring = false; }
+}
+$('detour').onclick = startDetour;
+
 function arrive() {
+  if (detour) { // fin del desvío: de vuelta a la navegación libre, sin parar el GPS
+    detour = false; navOn = false; freeOn = true; alerted = {}; softSeen = {};
+    dropPoint('b'); dropPoint('a'); setFree(null); updBtns();
+    speak('Desvío completado. Navegación libre');
+    return say('Desvío completado · navegación libre');
+  }
   speak('Has llegado a tu destino');
   stopNav(true);
   say('Has llegado a tu destino');
@@ -1260,8 +1307,8 @@ function stopWatch() {
   following = true; curHead = null; lastPos = null; alerted = {};
 }
 function stopNav(arrived) {
-  navOn = false; freeOn = false; offCount = 0; spoken = {};
-  $('nav').classList.remove('warn');
+  navOn = false; freeOn = false; detour = false; offCount = 0; spoken = {}; softSeen = {};
+  setFree(null);
   if (!arrived && 'speechSynthesis' in window) { try { speechSynthesis.cancel(); } catch (e) {} }
   stopWatch();
   setRotation(null); // updBtns se llama dentro si cambia; por si no
@@ -1297,7 +1344,7 @@ $('free').onclick = () => {
   freeOn = true; northUp = false; following = true; alerted = {};
   if (!startWatch()) { freeOn = false; return; }
   speak('Navegación libre activada'); // el toque desbloquea la voz en el móvil
-  setFree('🧭', '', 'Navegación libre', false);
+  setFree(null);
   say(pts.length ? 'Navegación libre: esperando tu posición…' : 'Navegación libre, pero no hay puntos cargados');
   updBtns();
   if (me) map.setView(me.getLatLng(), 17);
@@ -1305,7 +1352,7 @@ $('free').onclick = () => {
 // Si arrastras el mapa deja de centrarse en ti; el botón pasa a "Centrar"
 map.on('dragstart', () => { if (watchId !== null) { following = false; updBtns(); } });
 
-const BUILD = '2026-11-29 · rutas alternativas + voz en el mapa'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
+const BUILD = '2026-11-29 · modo libre: aviso a 500 m y desvío'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
 $('ver').textContent = 'Versión: ' + BUILD;
 updBtns();
 setVoiceBtn();

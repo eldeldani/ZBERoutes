@@ -89,6 +89,8 @@ console.log('TODOS LOS TESTS DE NAVEGACIÓN OK');
   r = camerasAhead(many, ...O, head, 8);
   t(r.length === 2 && r[0].i === 1 && r[1].i === 0, 'ordenadas de más cerca a más lejos, ignora lejanas');
   t(camerasAhead([], ...O, head, 8).length === 0, 'sin puntos');
+  t(camerasAhead([m(...O, 0, 480)], ...O, head, 8, 500).length === 1 && camerasAhead([m(...O, 0, 520)], ...O, head, 8, 500).length === 0, 'radio de 500 m');
+  t(camerasAhead([m(...O, 0, 480)], 41.39 + 0.0, 2.17, head, 8).length === 0, 'por defecto 200 m');
   console.log('camerasAhead OK');
 }
 

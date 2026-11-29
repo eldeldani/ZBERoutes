@@ -103,7 +103,7 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
         return route.fulfill({ headers: CORS, json: { features: [{ geometry: { coordinates: [2.17, 41.387] }, properties: { label: 'Plaça de Catalunya, Barcelona' } }] } }); }
       const b = rq.postDataJSON(), polys = b.options ? b.options.avoid_polygons.coordinates.length : 0;
       if (altMode === 'reject' && b.alternative_routes) { reqs.push({ alt: true, rejected: true, polys }); return route.fulfill({ status: 400, headers: CORS, json: { error: { code: 2004, message: 'alternative routes not available' } } }); }
-      reqs.push({ alt: !!b.alternative_routes, auth: rq.headers()['authorization'], polys, instr: b.instructions, lang: b.language, from: b.coordinates[0], url: u.pathname });
+      reqs.push({ to: b.coordinates[1], alt: !!b.alternative_routes, auth: rq.headers()['authorization'], polys, instr: b.instructions, lang: b.language, from: b.coordinates[0], url: u.pathname });
       const fromStart = Math.abs(b.coordinates[0][0] - START.lon) < 1e-7 && Math.abs(b.coordinates[0][1] - START.lat) < 1e-7;
       if (polys === 131 && fromStart) return route.fulfill({ status: 404, headers: CORS, json: { error: { code: 2010, message: 'Could not find routable point' } } });
       return route.fulfill({ headers: CORS, json: orsRoute(b.coordinates[0], !!b.alternative_routes) });
@@ -463,17 +463,18 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   const fr0 = reqs.length;
   await page.click('#free');
   assert(await nav() && await page.evaluate(() => window.__watching), 'modo libre activo con GPS');
-  assert.strictEqual(await txt('go'), 'Parar'); assert(/Navegación libre/.test(await txt('nt')));
+  assert.strictEqual(await txt('go'), 'Parar'); assert.strictEqual(await page.isVisible('#nav'), false, 'sin banner mientras no haya cámaras'); assert(/esperando tu posición/.test(await txt('msg')));
   assert((await spoken()).includes('Navegación libre activada'));
   assert.strictEqual(await page.isVisible('#free'), false, 'el botón Libre se oculta en marcha');
   console.log('FL1) Modo libre: sin A/B, banner, voz y GPS activos: OK');
 
   // sin rumbo conocido todavía: pide moverse
   await emit(...at(-400), 8, null, null);
-  assert(/Muévete para detectar/.test(await txt('nt'))); assert.strictEqual(await hasRot(), false);
+  assert(/muévete para detectar el rumbo/.test(await txt('msg'))); assert.strictEqual(await hasRot(), true, 'tu posición ya va abajo aunque aún no haya rumbo');
+  assert(Math.abs(await frRot()) < 1 || Math.abs(await frRot() - 360) < 1, 'norte arriba hasta tener rumbo: ' + await frTr());
   // rumbo calculado por desplazamiento (el GPS no da heading): >12 m hacia el este
   await emit(...at(-380), 8, null, null);
-  assert(/Sin cámaras|Cámara/.test(await txt('nt'))); assert.strictEqual(await hasRot(), true);
+  assert.strictEqual(await hasRot(), true);
   assert(Math.abs((await frRot()) - 90) < 2, 'mapa girado al este: ' + await frTr());
   console.log('FL2) Sin heading del GPS: rumbo por desplazamiento y mapa girado a', await frRot() + '°');
 
@@ -533,6 +534,36 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   await page.click('#go'); assert.strictEqual(await hasRot(), false);
   console.log('FL7) Navegación con ruta: mapa orientado al rumbo y restaurado al parar: OK');
 
+
+
+  // ---- Modo libre: aviso discreto a 500 m, sin mensaje de "sin cámaras" y desvío ----
+  const fmx = 1 / (111320 * Math.cos(START.lat * Math.PI / 180)), fmy = 1 / 111320;
+  assert(!/Sin cámaras/.test(fs.readFileSync(REPO + '/index.html', 'utf8')), 'el mensaje "sin cámaras" ya no existe');
+  await page.evaluate(() => { window.__spoken.length = 0; });
+  await page.click('#free');
+  await emit(41.0, 2.0, 8, 90, 10); await emit(41.0, 2.01, 8, 90, 10); // lejos de todas las cámaras
+  assert.strictEqual(await page.isVisible('#nav'), false, 'sin cámaras cerca: ningún banner'); assert(/^Navegación libre · \d+ km\/h$/.test(await txt('msg')), await txt('msg'));
+  await emit(...at(-480), 8, 90, 10);
+  assert.strictEqual(await page.isVisible('#nav'), true); assert.strictEqual(await page.$eval('#nav', el => el.classList.contains('soft') && !el.classList.contains('warn')), true, 'aviso discreto, no rojo');
+  assert(/Cámara por delante/.test(await txt('nt')) && parseInt(await txt('nd'), 10) > 200 && parseInt(await txt('nd'), 10) <= 500, 'distancia entre 200 y 500 m: ' + await txt('nd'));
+  assert.strictEqual((await frCams()).length, 0, 'sin voz a 500 m'); assert.strictEqual(await page.isVisible('#detour'), true, 'opción de desvío');
+  const bh = await page.$eval('#nav', el => el.getBoundingClientRect().height); assert(bh < 70, 'banner discreto: ' + bh + ' px');
+  console.log('FL8) A <500 m: banner discreto (' + Math.round(bh) + ' px) con distancia', await txt('nd'), 'y botón Desvío, sin voz: OK');
+
+  // pulsar Desvío: ruta hasta 400 m más allá de la cámara, guiado, y vuelta automática a modo libre
+  const dv0 = reqs.length; await page.click('#detour');
+  await waitMsg(/Desvío: 3\.0 km · 6 min/);
+  const dq = reqs[dv0]; assert(dq && dq.alt === false, 'sin alternativas'); assert(dq.to[0] > START.lon - 480 * fmx + 400 * fmx, 'destino más allá de la cámara: ' + dq.to);
+  assert.strictEqual(await page.evaluate(() => document.body.classList.contains('free')), false); assert.strictEqual(await page.isVisible('#nav'), true, 'banner de giros del desvío');
+  assert((await spoken()).includes('Desvío para evitar la cámara'));
+  const endPos = [at(-480)[0] + 1000 * fmy, at(-480)[1] + 2000 * fmx];
+  await emit(...endPos, 8, 0, 10);
+  await waitMsg(/Desvío completado/);
+  assert.strictEqual(await page.evaluate(() => document.body.classList.contains('free') && document.body.classList.contains('nav')), true, 'vuelve a modo libre');
+  assert.strictEqual(await val('qb'), ''); assert.strictEqual(await page.evaluate(() => window.__watching), true, 'el GPS no se para');
+  assert((await spoken()).includes('Desvío completado. Navegación libre'));
+  console.log('FL9) Desvío: ruta 400 m más allá de la cámara, guiado y vuelta automática a libre: OK');
+  await page.click('#go');
 
   // ---- Posición suave, pegada a la carretera, abajo y en 3D ----
   const meMk = () => page.evaluate(() => { const m = window.__markers.filter(x => x.isMe && !x.removed).pop(); return m ? { la: m._ll.lat, lo: m._ll.lng } : null; });
