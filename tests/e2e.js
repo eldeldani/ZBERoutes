@@ -44,16 +44,18 @@ const INIT = `
   window.__emitTs = (la, lo, acc, h, sp, ts) => cb && cb({ timestamp: ts, coords: { latitude: la, longitude: lo, accuracy: acc, heading: h, speed: sp } });
 `;
 
-function orsRoute(from) {
+function orsRoute(from, withAlt) {
   const [lo0, la0] = from, mx = 1 / (111320 * Math.cos(la0 * Math.PI / 180)), my = 1 / 111320, c = [];
   for (let m = 0; m <= 2000; m += 50) c.push([lo0 + m * mx, la0]);
   for (let m = 50; m <= 1000; m += 50) c.push([lo0 + 2000 * mx, la0 + m * my]);
   const iT = 40, iE = c.length - 1;
-  return { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: c },
+  const fc = { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: c },
     properties: { summary: { distance: 3000, duration: 360 }, segments: [{ steps: [
       { type: 11, instruction: 'Dirígete al este por Carrer A', way_points: [0, iT] },
       { type: 0, instruction: 'Gira a la izquierda en Carrer B', way_points: [iT, iE] },
       { type: 10, instruction: 'Has llegado a tu destino', way_points: [iE, iE] }] }] } }] };
+  if (withAlt) { const alt = JSON.parse(JSON.stringify(fc.features[0])); alt.geometry.coordinates = alt.geometry.coordinates.map(([lo, la]) => [lo, la + 120 * my]); alt.properties.summary = { distance: 3400, duration: 480 }; fc.features.push(alt); }
+  return fc;
 }
 const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.PI / 180)), my = 1 / 111320;
   return m <= 2000 ? [START.lat + off * my, START.lon + m * mx] : [START.lat + (m - 2000) * my, START.lon + 2000 * mx + off * mx]; };
@@ -62,7 +64,7 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
   const ctx = await browser.newContext({ viewport: { width: 390, height: 780 }, acceptDownloads: true });
   const page = await ctx.newPage();
-  const resolverReqs = [], errors = [], reqs = [], acReqs = [], searchReqs = [];
+  let altMode = 'ok'; const resolverReqs = [], errors = [], reqs = [], acReqs = [], searchReqs = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
   await page.addInitScript(INIT);
@@ -100,10 +102,11 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
         if (/^Nadaquever/.test(t)) return route.fulfill({ headers: CORS, json: { features: [] } });
         return route.fulfill({ headers: CORS, json: { features: [{ geometry: { coordinates: [2.17, 41.387] }, properties: { label: 'Plaça de Catalunya, Barcelona' } }] } }); }
       const b = rq.postDataJSON(), polys = b.options ? b.options.avoid_polygons.coordinates.length : 0;
-      reqs.push({ auth: rq.headers()['authorization'], polys, instr: b.instructions, lang: b.language, from: b.coordinates[0], url: u.pathname });
+      if (altMode === 'reject' && b.alternative_routes) { reqs.push({ alt: true, rejected: true, polys }); return route.fulfill({ status: 400, headers: CORS, json: { error: { code: 2004, message: 'alternative routes not available' } } }); }
+      reqs.push({ alt: !!b.alternative_routes, auth: rq.headers()['authorization'], polys, instr: b.instructions, lang: b.language, from: b.coordinates[0], url: u.pathname });
       const fromStart = Math.abs(b.coordinates[0][0] - START.lon) < 1e-7 && Math.abs(b.coordinates[0][1] - START.lat) < 1e-7;
       if (polys === 131 && fromStart) return route.fulfill({ status: 404, headers: CORS, json: { error: { code: 2010, message: 'Could not find routable point' } } });
-      return route.fulfill({ headers: CORS, json: orsRoute(b.coordinates[0]) });
+      return route.fulfill({ headers: CORS, json: orsRoute(b.coordinates[0], !!b.alternative_routes) });
     }
     return route.fulfill({ status: 204, body: '' });
   });
@@ -570,7 +573,7 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   assert(await hasRot()); await page.waitForTimeout(200);
   let g = await page.evaluate(() => { const m = document.getElementById('map'), w = document.getElementById('mapwrap'); return { tr: m.style.transform, w: parseFloat(m.style.width), h: parseFloat(m.style.height), l: parseFloat(m.style.left), t: parseFloat(m.style.top), W: w.clientWidth, H: w.clientHeight, tilt: document.body.classList.contains('tilt') }; });
   assert(/perspective\(\d+px\) rotateX\(30deg\) rotate\(/.test(g.tr), g.tr); assert(g.tilt);
-  assert(Math.abs(g.l + g.w / 2 - g.W / 2) < 1 && Math.abs(g.t + g.h / 2 - g.H * 0.72) < 1, 'contenedor centrado en tu posición (72 % de la altura): ' + JSON.stringify(g));
+  assert(Math.abs(g.l + g.w / 2 - g.W / 2) < 1 && Math.abs(g.t + g.h / 2 - g.H * 0.85) < 1, 'contenedor centrado en tu posición (85 % de la altura): ' + JSON.stringify(g));
   assert(g.w === g.h && g.w <= 1820, 'contenedor acotado: ' + g.w);
   await page.click('#tilt'); assert.strictEqual(await txt('tilt'), '2D');
   g = await page.evaluate(() => ({ tr: document.getElementById('map').style.transform, tilt: document.body.classList.contains('tilt'), saved: localStorage.getItem('tilt') }));
@@ -581,9 +584,44 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   await page.click('#go');
   assert.strictEqual(await frTr(), ''); assert.strictEqual(await page.$eval('#map', el => el.style.width), '');
 
-  const real = errors.filter(e => !/status of (404|502)/.test(e)), n404 = errors.length - real.length;
+
+  // ---- Rutas alternativas y botón de voz en el mapa ----
+  await clearAll(); await mapClick(41.4, 2.15); await mapClick(41.42, 2.19);
+  const al0 = reqs.length; await page.click('#calc');
+  await waitMsg(/Ruta 1 de 2: 3\.0 km · 6 min/);
+  assert.strictEqual(reqs[al0].alt, true, 'pide alternativas'); assert(reqs.length === al0 + 1);
+  assert.strictEqual(await page.isVisible('#alts'), true);
+  let chips = await page.$$eval('#alts .alt', bs => bs.map(b => [b.textContent, b.classList.contains('on')]));
+  assert.deepStrictEqual(chips, [['Ruta 13.0 km · 6 min', true], ['Ruta 2 (+2 min)3.4 km · 8 min', false]], JSON.stringify(chips));
+  await page.click('#alts .alt:nth-child(2)');
+  await waitMsg(/Ruta 2 de 2: 3\.4 km · 8 min/);
+  chips = await page.$$eval('#alts .alt', bs => bs.map(b => b.classList.contains('on'))); assert.deepStrictEqual(chips, [false, true]);
+  assert.strictEqual(await page.evaluate(() => document.getElementById('gpx') && true), true);
+  console.log('AL1) Ver ruta pide alternativas, muestra 2 opciones y se puede elegir:', await txt('msg'));
+
+  // en navegación: las opciones se ocultan, el audio pasa a un botón pequeño del mapa y el panel se libera
+  const hadAlt = reqs.length; await page.click('#go');
+  assert.strictEqual(await nav(), true); assert.strictEqual(await page.isVisible('#alts'), false);
+  assert.strictEqual(await page.isVisible('#voice'), false); assert.strictEqual(await page.isVisible('#vbtn'), true);
+  assert.strictEqual(reqs.length, hadAlt, 'usa la ruta elegida, sin recalcular');
+  const vsz = await page.$eval('#vbtn', el => { const r = el.getBoundingClientRect(); return [r.width, r.height]; }); assert(vsz[0] <= 48 && vsz[1] <= 48, 'botón pequeño ' + vsz);
+  const v0 = await txt('vbtn'); await page.click('#vbtn');
+  assert.notStrictEqual(await txt('vbtn'), v0); assert.strictEqual(await page.evaluate(() => localStorage.getItem('voice')), v0 === '🔊' ? '0' : '1');
+  await page.click('#vbtn'); assert.strictEqual(await txt('vbtn'), v0);
+  await page.click('#go'); assert.strictEqual(await page.isVisible('#vbtn'), false); assert.strictEqual(await page.isVisible('#voice'), true);
+  console.log('AL2) En navegación: opciones ocultas, voz en un botón pequeño del mapa (' + vsz.map(Math.round) + ' px): OK');
+
+  // el servicio rechaza las alternativas: se reintenta solo con la mejor ruta
+  altMode = 'reject'; await clearAll(); await mapClick(41.4, 2.15); await mapClick(41.42, 2.19);
+  const al1 = reqs.length; await page.click('#calc');
+  await waitMsg(/3\.0 km · 6 min · sin alternativas/);
+  assert.deepStrictEqual(reqs.slice(al1).map(r => !!r.alt && !!r.rejected), [true, false]); assert.strictEqual(await page.isVisible('#alts'), false);
+  altMode = 'ok';
+  console.log('AL3) Servicio sin alternativas: reintenta con una sola ruta y lo avisa: OK');
+
+  const real = errors.filter(e => !/status of (400|404|502)/.test(e)), n404 = errors.length - real.length;
   assert.deepStrictEqual(real, [], 'errores en la página: ' + real.join(' | '));
-  assert.strictEqual(n404, 6, 'solo los 404 simulados (2 junto a cámaras) y el 502 del resolvedor');
+  assert.strictEqual(n404, 7, 'solo los 404 simulados (2 junto a cámaras) y el 502 del resolvedor');
 
   // Capturas para revisar el aspecto (el mapa sale vacío porque Leaflet está simulado)
   await page.click('#xa'); await page.click('#xb');

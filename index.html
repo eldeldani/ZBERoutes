@@ -33,10 +33,12 @@ body.rot #map{transition:transform .6s linear}
 body.rot .leaflet-control-container{display:none}
 .fav-icon>*{transform:rotate(var(--ur,0deg));transition:transform .6s linear}
 .mapbtn{width:46px;height:46px;border-radius:50%;background:var(--bg);color:var(--fg);border:1px solid var(--chip);box-shadow:0 1px 6px #0006;font-size:20px;padding:0}
-#compass,#zctl,#attr,#tilt{display:none;position:absolute;z-index:1000}
+#compass,#zctl,#attr,#tilt,#vbtn{display:none;position:absolute;z-index:1000}
+body.nav #vbtn{display:block;left:10px;bottom:84px}
+body.nav #voice,body.nav #alts{display:none}
 #fade{display:none;position:absolute;left:0;right:0;top:0;height:24%;z-index:900;pointer-events:none;background:linear-gradient(var(--bg),transparent)}
 body.tilt #fade{display:block}
-body.rot #tilt{display:block;left:10px;bottom:84px;font-size:14px;font-weight:700}
+body.rot #tilt{display:block;left:66px;bottom:84px;font-size:14px;font-weight:700}
 #map{will-change:transform}
 body.nav #compass{display:block;left:10px;bottom:30px;width:auto;border-radius:23px;padding:0 14px;font-size:14px;font-weight:600}
 body.rot #zctl{display:flex;flex-direction:column;gap:8px;right:10px;bottom:30px}
@@ -72,6 +74,10 @@ body.rot #attr{display:block;left:0;right:0;bottom:2px;text-align:center;font-si
 .big.sec{background:var(--chip);color:var(--fg)}
 .big.stop{background:var(--danger);color:#fff}
 .tools{display:flex;margin-top:4px}
+#alts{display:flex;gap:8px;margin:0 0 8px}
+.alt{flex:1;min-width:0;background:var(--chip);color:var(--fg);padding:6px 4px;font-size:12px;line-height:1.3;border:2px solid transparent}
+.alt b{display:block;font-size:13px}
+.alt.on{border-color:var(--pri);color:var(--pri)}
 .tool{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:1px;background:none;color:var(--fg);font-size:11px;padding:6px 0;border-radius:10px}
 .tool i{font-style:normal;font-size:22px;line-height:1.15}
 .tool.on{color:var(--pri);font-weight:600}
@@ -144,6 +150,7 @@ body.nav #msg{font-size:17px}
 <div id="mapwrap">
   <div id="map"></div>
   <button class="mapbtn" id="compass" aria-label="Cambiar orientación del mapa">🧭 Rumbo</button>
+  <button class="mapbtn" id="vbtn" aria-label="Activar o desactivar la voz">🔊</button>
   <button class="mapbtn" id="tilt" aria-label="Alternar vista 3D y 2D">3D</button>
   <div id="fade"></div>
   <div id="zctl"><button class="mapbtn" id="zin" aria-label="Acercar">＋</button><button class="mapbtn" id="zout" aria-label="Alejar">－</button></div>
@@ -152,6 +159,7 @@ body.nav #msg{font-size:17px}
 
 <div id="panel">
   <div id="msg"></div>
+  <div id="alts" class="idle" hidden></div>
   <div class="main">
     <button class="big" id="go">Navegar</button>
     <button class="big sec idle" id="calc">Ver ruta</button>
@@ -639,14 +647,14 @@ function mark(w, ll) {
   if (w === 'a') { A = ll; if (mA) mA.remove(); mA = L.marker(ll).addTo(map).bindTooltip('A', { permanent: true }); }
   else {
     B = ll; if (mB) mB.remove(); mB = L.marker(ll).addTo(map).bindTooltip('B', { permanent: true });
-    route = lastRoute = null; routeLayer.clearLayers(); // la ruta anterior ya no lleva al nuevo destino
+    route = lastRoute = null; clearRouteUI(); // la ruta anterior ya no lleva al nuevo destino
   }
   updStars();
 }
 function dropPoint(w) {
   if (w === 'a') { A = null; if (mA) mA.remove(); mA = null; } else { B = null; if (mB) mB.remove(); mB = null; }
   $('q' + w).value = '';
-  route = lastRoute = null; routeLayer.clearLayers();
+  route = lastRoute = null; clearRouteUI();
   updStars();
 }
 function clearPoint(w) {
@@ -664,7 +672,7 @@ $('swap').onclick = () => {
   if (b) mark('a', b);
   if (a) mark('b', a);
   $('qa').value = vb; $('qb').value = va;
-  route = lastRoute = null; routeLayer.clearLayers();
+  route = lastRoute = null; clearRouteUI();
   cancelAc(); clearSugg(); updStars();
   say('Origen y destino intercambiados');
 };
@@ -857,14 +865,15 @@ async function runAc(w, q, seq) {
 // ---- Ruta ----
 // Pide la ruta a ORS esquivando los puntos. Si origen o destino quedan dentro de una zona a evitar
 // (típico al salir de casa junto a una cámara) y ORS no encuentra ruta, reintenta sin esos puntos cercanos.
-async function fetchRoute(from, to) {
+async function fetchRoute(from, to, wantAlts) {
   const key = $('key').value.trim();
   if (!key) throw new Error('Falta la clave (en Ajustes)');
   ls.set('key', key);
   const rad = +$('rad').value || 40;
-  const post = async list => {
+  const post = async (list, alts) => {
     const body = { coordinates: [[from.lng, from.lat], [to.lng, to.lat]], instructions: true, language: 'es' };
     if (list.length) body.options = { avoid_polygons: { type: 'MultiPolygon', coordinates: squares(list, rad) } };
+    if (alts) body.alternative_routes = { target_count: 3, weight_factor: 1.6, share_factor: 0.6 };
     const r = await fetch(API + 'openrouteservice/v2/directions/driving-car/geojson', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': key },
@@ -872,31 +881,70 @@ async function fetchRoute(from, to) {
     });
     return { r, j: await r.json().catch(() => ({})) };
   };
-  let { r, j } = await post(pts);
+  let noAlts = false;
+  // Con alternativas; si el servicio las rechaza (p. ej. ruta demasiado larga) se pide solo la mejor
+  const attempt = async list => {
+    let res = await post(list, wantAlts);
+    if (wantAlts && !res.r.ok && (res.r.status === 400 || res.r.status === 413 || res.r.status >= 500)) { noAlts = true; res = await post(list, false); }
+    return res;
+  };
+  let { r, j } = await attempt(pts);
   let relaxed = 0;
   if (r.status === 404 && pts.length) {
     const near = p => hav(p, [from.lat, from.lng]) < rad * 2.5 || hav(p, [to.lat, to.lng]) < rad * 2.5;
     const list = pts.filter(p => !near(p));
     relaxed = pts.length - list.length;
-    if (relaxed) ({ r, j } = await post(list));
+    if (relaxed) ({ r, j } = await attempt(list));
   }
   if (!r.ok) throw new Error(errMsg(j, r));
-  const f = j.features[0];
-  f.relaxed = relaxed;
-  return f;
+  const out = j.features.map(f => { f.relaxed = relaxed; return f; });
+  out.noAlts = noAlts;
+  return out;
 }
-function showRoute(f, fit) {
+
+// Rutas (la mejor y sus alternativas): la elegida va en azul, las demás en gris y se pueden tocar
+let alts = [], altIdx = 0;
+function clearRouteUI() {
+  routeLayer.clearLayers();
+  alts = []; altIdx = 0;
+  const box = $('alts'); box.hidden = true; box.textContent = '';
+}
+function renderAlts() {
+  const box = $('alts'); box.textContent = '';
+  box.hidden = alts.length < 2;
+  if (alts.length < 2) return;
+  const t0 = alts[0].properties.summary.duration;
+  alts.forEach((f, i) => {
+    const sm = f.properties.summary, dm = Math.round((sm.duration - t0) / 60);
+    const b = document.createElement('button');
+    b.className = 'alt' + (i === altIdx ? ' on' : '');
+    const t = document.createElement('b'); t.textContent = 'Ruta ' + (i + 1) + (i && dm ? ' (+' + dm + ' min)' : '');
+    b.append(t, (sm.distance / 1000).toFixed(1) + ' km · ' + Math.round(sm.duration / 60) + ' min');
+    b.onclick = () => selectAlt(i);
+    box.appendChild(b);
+  });
+}
+function selectAlt(i, fit) {
+  altIdx = i;
+  const f = alts[i];
   lastRoute = f;
   route = buildRoute(f);
   route.relaxed = f.relaxed || 0;
   routeLayer.clearLayers();
+  alts.forEach((o, k) => {
+    if (k === i) return;
+    L.geoJSON(o, { style: { color: '#8a94a6', weight: 7, opacity: .85 }, bubblingMouseEvents: false }).addTo(routeLayer).on('click', () => selectAlt(k));
+  });
   L.geoJSON(f, { style: { color: '#fff', weight: 11, opacity: .9 }, interactive: false }).addTo(routeLayer); // borde blanco: la ruta destaca sobre las calles
   const g = L.geoJSON(f, { style: { color: '#1a73e8', weight: 6 }, interactive: false }).addTo(routeLayer);
-  if (fit) map.fitBounds(g.getBounds(), { paddingTopLeft: [10, 130], paddingBottomRight: [10, 10] });
+  if (fit) map.fitBounds(L.geoJSON({ type: 'FeatureCollection', features: alts }).getBounds(), { paddingTopLeft: [10, 130], paddingBottomRight: [10, 150] });
+  renderAlts();
   const s = f.properties.summary;
-  say((s.distance / 1000).toFixed(1) + ' km · ' + Math.round(s.duration / 60) + ' min' +
+  say((alts.length > 1 ? 'Ruta ' + (i + 1) + ' de ' + alts.length + ': ' : '') + (s.distance / 1000).toFixed(1) + ' km · ' + Math.round(s.duration / 60) + ' min' +
     (f.relaxed ? ' · ojo: no se evitan ' + f.relaxed + ' punto(s) pegados al origen/destino' : ''));
 }
+function showRoutes(list, fit) { alts = list; selectAlt(0, fit); }
+function showRoute(f, fit) { showRoutes([f], fit); }
 $('calc').onclick = async () => {
   if (!B) return say('Indica primero el destino');
   if (!A) { // sin origen: sale de donde estás
@@ -904,7 +952,11 @@ $('calc').onclick = async () => {
     catch (e) { return say('Indica el origen o permite la ubicación'); }
   }
   say('Calculando…');
-  try { showRoute(await fetchRoute(A, B), true); } catch (e) { say('Error: ' + e.message); }
+  try {
+    const rs = await fetchRoute(A, B, true);
+    showRoutes(rs, true);
+    if (rs.noAlts) say($('msg').textContent + ' · sin alternativas para esta ruta');
+  } catch (e) { say('Error: ' + e.message); }
 };
 $('gpx').onclick = () => {
   if (!lastRoute) return say('Calcula una ruta primero');
@@ -919,7 +971,9 @@ function setVoiceBtn() {
   b.setAttribute('aria-pressed', String(voiceOn));
   b.querySelector('i').textContent = voiceOn ? '🔊' : '🔇';
   b.classList.toggle('on', voiceOn);
+  $('vbtn').textContent = voiceOn ? '🔊' : '🔇';
 }
+$('vbtn').onclick = () => $('voice').click();
 function speak(t) {
   if (!voiceOn || !('speechSynthesis' in window)) return;
   try {
@@ -942,7 +996,7 @@ let offCount = 0, lastReroute = 0, rerouting = false, spoken = {};
 let curHead = null, lastPos = null, northUp = false, rotOn = false, rotCum = 0, alerted = {};
 let snap = null, disp = null, glide = null, raf = 0, lastDraw = 0, lastFix = null, badFixes = 0;
 let tiltOn = ls.get('tilt') !== '0';
-const TILT = 30, PERSP = 1000, USER_AT = 0.72; // inclinación (grados), perspectiva (px) y altura de tu posición en pantalla
+const TILT = 30, PERSP = 1000, USER_AT = 0.85; // inclinación (grados), perspectiva (px) y altura de tu posición en pantalla
 
 // Descarta lecturas malas del GPS: muy imprecisas (túneles, cañones urbanos) o saltos imposibles
 function acceptFix(la, lo, acc, ts) {
@@ -1112,7 +1166,7 @@ async function reroute(la, lo, acc) {
   if (!first) speak('Recalculando ruta');
   try {
     const from = L.latLng(la, lo);
-    const f = await fetchRoute(from, B);
+    const f = (await fetchRoute(from, B, false))[0];
     if (!navOn) return;
     if (!A) { mark('a', from); $('qa').value = 'Mi ubicación'; }
     showRoute(f, false);
@@ -1251,7 +1305,7 @@ $('free').onclick = () => {
 // Si arrastras el mapa deja de centrarse en ti; el botón pasa a "Centrar"
 map.on('dragstart', () => { if (watchId !== null) { following = false; updBtns(); } });
 
-const BUILD = '2026-11-29 · posición suave + vista 3D'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
+const BUILD = '2026-11-29 · rutas alternativas + voz en el mapa'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
 $('ver').textContent = 'Versión: ' + BUILD;
 updBtns();
 setVoiceBtn();
