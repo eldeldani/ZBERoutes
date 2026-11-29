@@ -220,10 +220,12 @@ body.nav #msg{font-size:17px}
       <input class="inp" id="rad" type="number" value="40" min="10" max="500" inputmode="numeric">
       <label class="lb2" for="theme">Tema</label>
       <select class="inp" id="theme">
-        <option value="auto">Automático</option>
+        <option value="auto">Automático (como el móvil)</option>
+        <option value="luz">Según la luz</option>
         <option value="light">Claro</option>
         <option value="dark">Oscuro</option>
       </select>
+      <div class="hint" id="themeinfo"></div>
       <label class="lb2" for="resolver">Resolvedor de enlaces cortos de Google Maps (opcional)</label>
       <input class="inp" id="resolver" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://tu-resolvedor.workers.dev">
       <label class="lb2" for="kml">Añadir KML/KMZ a mano</label>
@@ -257,8 +259,11 @@ const download = (name, text, type) => {
 };
 
 // ---- Tema ----
+let themeAuto = null; // "según la luz": se define más abajo, cuando existe el mapa
 function applyTheme(t) {
+  if (themeAuto) themeAuto.stop();
   if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+  else if (t === 'luz') { if (themeAuto) themeAuto.start(); else if (ls.get('luzlast')) document.documentElement.dataset.theme = ls.get('luzlast'); } // sin parpadeo al abrir
   else delete document.documentElement.dataset.theme;
 }
 applyTheme(ls.get('theme'));
@@ -346,6 +351,15 @@ function camerasAhead(pts, la, lo, heading, acc, maxD = 200) {
     if (along > -10 && off <= lat) out.push({ i, d, along, off });
   }
   return out.sort((a, b) => a.along - b.along);
+}
+// Altura del sol (grados sobre el horizonte) en un instante (ms) y lugar; aproximación astronómica estándar
+function sunAlt(ms, lat, lon) {
+  const d = ms / 86400000 + 2440587.5 - 2451545.0;
+  const g = (357.529 + 0.98560028 * d) * RAD, q = 280.459 + 0.98564736 * d;
+  const Ls = (q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * RAD, e = (23.439 - 0.00000036 * d) * RAD;
+  const dec = Math.asin(Math.sin(e) * Math.sin(Ls)), ra = Math.atan2(Math.cos(e) * Math.sin(Ls), Math.cos(Ls));
+  const H = ((18.697374558 + 24.06570982441908 * d) * 15 + lon) * RAD - ra;
+  return Math.asin(Math.sin(lat * RAD) * Math.sin(dec) + Math.cos(lat * RAD) * Math.cos(dec) * Math.cos(H)) / RAD;
 }
 // ---- fin geometría ----
 
@@ -1352,7 +1366,46 @@ $('free').onclick = () => {
 // Si arrastras el mapa deja de centrarse en ti; el botón pasa a "Centrar"
 map.on('dragstart', () => { if (watchId !== null) { following = false; updBtns(); } });
 
-const BUILD = '2026-11-29 · modo libre: aviso a 500 m y desvío'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
+// ---- Tema según la luz: sensor de luz si el navegador lo da; si no, amanecer/atardecer en tu posición ----
+themeAuto = (() => {
+  let sensor = null, timer = 0, mode = '', buf = [];
+  const root = document.documentElement, info = t => { $('themeinfo').textContent = t; };
+  const set = dark => { const t = dark ? 'dark' : 'light'; root.dataset.theme = t; ls.set('luzlast', t); };
+  const here = () => { try { if (me) { const l = me.getLatLng(); return [l.lat, l.lng]; } const c = map.getCenter(); return [c.lat, c.lng]; } catch (e) { return [41.39, 2.17]; } };
+  function bySun() {
+    const [la, lo] = here(), alt = sunAlt(Date.now(), la, lo), dark = alt < -1; // un poco después de la puesta de sol
+    mode = 'sun'; set(dark);
+    info('Sin sensor de luz: sol a ' + Math.round(alt) + '° → ' + (dark ? 'oscuro' : 'claro'));
+  }
+  function onLux(v) { // media de las últimas lecturas y con margen (20-60 lux) para que no parpadee
+    buf.push(v); if (buf.length > 5) buf.shift();
+    const m = buf.reduce((a, b) => a + b, 0) / buf.length;
+    mode = 'lux';
+    if (m < 20) set(true); else if (m > 60) set(false); else if (!root.dataset.theme) set(m < 40);
+    info('Sensor de luz: ' + Math.round(m) + ' lux → ' + (root.dataset.theme === 'dark' ? 'oscuro' : 'claro'));
+  }
+  function stop() {
+    clearInterval(timer); timer = 0; mode = ''; buf = []; info('');
+    if (sensor) { try { sensor.stop(); } catch (e) {} sensor = null; }
+  }
+  function start() {
+    stop(); bySun();
+    timer = setInterval(() => { if (mode !== 'lux') bySun(); }, 60000);
+    try {
+      if ('AmbientLightSensor' in window) {
+        sensor = new AmbientLightSensor({ frequency: 1 });
+        sensor.onreading = () => onLux(sensor.illuminance);
+        sensor.onerror = () => { sensor = null; mode = ''; bySun(); }; // sin permiso o sin sensor: vuelve al sol
+        sensor.start();
+      }
+    } catch (e) { sensor = null; }
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && timer && mode !== 'lux') bySun(); });
+  return { start, stop };
+})();
+if (ls.get('theme') === 'luz') themeAuto.start();
+
+const BUILD = '2026-11-29 · tema según la luz'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
 $('ver').textContent = 'Versión: ' + BUILD;
 updBtns();
 setVoiceBtn();

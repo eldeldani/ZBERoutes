@@ -1,5 +1,5 @@
 const fs = require('fs'), assert = require('assert');
-const G = new Function(fs.readFileSync(__dirname + '/.build/geo.js', 'utf8') + '; return { hav, squares, buildRoute, project, evalFix, fmt, sayDist, bearing, angDiff, camerasAhead };')();
+const G = new Function(fs.readFileSync(__dirname + '/.build/geo.js', 'utf8') + '; return { hav, squares, buildRoute, project, evalFix, fmt, sayDist, bearing, angDiff, camerasAhead, sunAlt };')();
 const { hav, squares, buildRoute, evalFix, fmt, sayDist } = G;
 
 // Ruta sintética (formato ORS geojson): 2 km hacia el este, giro, 1 km hacia el norte. Puntos cada ~50 m.
@@ -102,4 +102,17 @@ console.log('TODOS LOS TESTS DE NAVEGACIÓN OK');
   const e2 = evalFix(rt, lat0 + 500 * my, lon0 + 2000 * mx + 10 * mx, 8);
   assert(!e2.off && Math.abs(e2.hd) < 0.5 || Math.abs(e2.hd - 360) < 0.5, 'rumbo norte: ' + e2.hd);
   console.log('pt/hd de evalFix OK');
+}
+
+// ---- Altura del sol (tema según la luz) ----
+{
+  const { sunAlt } = G, ms = s => Date.parse(s);
+  const near = (a, b, tol, m) => assert(Math.abs(a - b) <= tol, m + ': ' + a.toFixed(2) + ' vs ' + b);
+  near(sunAlt(ms('2026-12-21T11:49:00Z'), 41.39, 2.17), 25.2, 1, 'mediodía solar, solsticio de invierno (90-41,39-23,44)');
+  near(sunAlt(ms('2026-06-21T11:53:00Z'), 41.39, 2.17), 72.0, 1, 'mediodía solar, solsticio de verano');
+  assert(sunAlt(ms('2026-12-21T22:00:00Z'), 41.39, 2.17) < -30, 'medianoche: bajo el horizonte');
+  assert(sunAlt(ms('2026-12-21T07:00:00Z'), 41.39, 2.17) < -1 && sunAlt(ms('2026-12-21T08:30:00Z'), 41.39, 2.17) > 0, 'amanecer de invierno ~ 7:30 UTC (8:30 local)');
+  assert(sunAlt(ms('2026-06-21T04:30:00Z'), 41.39, 2.17) > 0 && sunAlt(ms('2026-06-21T03:30:00Z'), 41.39, 2.17) < 0, 'amanecer de verano ~ 4:15 UTC');
+  near(sunAlt(ms('2026-03-20T12:00:00Z'), 0, 0), 90 - 0 - 0, 3, 'equinoccio en el ecuador y meridiano 0: casi cenit');
+  console.log('sunAlt OK');
 }

@@ -16,6 +16,7 @@ Aplicación web para el móvil que calcula rutas de A a B **evitando los puntos 
 - **Mapa en el sentido de la marcha**: en navegación (con ruta o libre) el mapa gira para que tu rumbo quede siempre arriba. El botón 🧭 Rumbo/Norte vuelve al norte arriba y al revés. Con el mapa girado se bloquea el arrastre y se usan los botones ＋ －.
 - **Favoritos** (casa, parking…): se guardan en el navegador, se pueden renombrar, exportar e importar. Pulsación larga en el mapa para guardar un punto.
 - **Importar desde Google Maps**: pega un enlace de ruta o de un sitio en el campo de origen o destino. La app lee el origen y el destino y calcula su propia ruta evitando los puntos. Las paradas intermedias se ignoran, y se te avisa de cuántas.
+- **Tema según la luz** (Ajustes → Tema): usa el sensor de luz del dispositivo si el navegador lo permite (oscuro por debajo de ~20 lux, claro por encima de ~60) y, si no, cambia según el amanecer y el atardecer en tu posición.
 - **Exportar GPX**, tema claro/oscuro y **app instalable** (PWA). En Chrome también aparece en Compartir de Google Maps.
 
 ## Cómo se usa

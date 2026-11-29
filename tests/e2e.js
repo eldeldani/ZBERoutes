@@ -32,6 +32,7 @@ const LSTUB = `(function(){
   window.L = L;
 })();`;
 const INIT = `
+  window.AmbientLightSensor = class { constructor() { window.__als = this; this.illuminance = null; window.__alsStopped = false; } start() { window.__alsStarted = true; } stop() { window.__alsStopped = true; } };
   window.__spoken = []; window.__off = 0; const _n = Date.now.bind(Date); Date.now = () => _n() + window.__off;
   Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: function (t) { this.text = t; }, configurable: true });
   Object.defineProperty(window, 'speechSynthesis', { value: { speak: u => window.__spoken.push(u.text), cancel: () => {} }, configurable: true });
@@ -649,6 +650,43 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   assert.deepStrictEqual(reqs.slice(al1).map(r => !!r.alt && !!r.rejected), [true, false]); assert.strictEqual(await page.isVisible('#alts'), false);
   altMode = 'ok';
   console.log('AL3) Servicio sin alternativas: reintenta con una sola ruta y lo avisa: OK');
+
+
+  // ---- Tema según la luz ----
+  const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
+  const tinfo = () => txt('themeinfo');
+  const setClock = iso => page.evaluate(t => { const real = performance.timeOrigin + performance.now(); window.__off = Date.parse(t) - real; }, iso);
+  const offBefore = await page.evaluate(() => window.__off);
+  await page.click('#cfg');
+  // sin lecturas del sensor: amanecer/atardecer en tu posición (mapa centrado en Barcelona)
+  await setClock('2026-12-21T11:50:00Z'); await page.selectOption('#theme', 'luz');
+  assert.strictEqual(await theme(), 'light'); assert(/^Sin sensor de luz: sol a 2\d° → claro$/.test(await tinfo()), await tinfo());
+  await page.selectOption('#theme', 'auto'); await setClock('2026-12-21T22:00:00Z'); await page.selectOption('#theme', 'luz');
+  assert.strictEqual(await theme(), 'dark'); assert(/→ oscuro/.test(await tinfo()), await tinfo());
+  assert.strictEqual(await page.evaluate(() => localStorage.getItem('theme')), 'luz');
+  console.log('TH1) Según la luz sin sensor: mediodía claro, noche oscuro (' + await tinfo() + ')');
+  // con sensor: media de lecturas y margen entre 20 y 60 lux
+  const lux = v => page.evaluate(v => { window.__als.illuminance = v; window.__als.onreading(); }, v);
+  for (let i = 0; i < 5; i++) await lux(100);
+  assert.strictEqual(await theme(), 'light'); assert(/^Sensor de luz: 100 lux → claro$/.test(await tinfo()), await tinfo());
+  for (let i = 0; i < 5; i++) await lux(40); assert.strictEqual(await theme(), 'light', 'entre 20 y 60 lux no cambia');
+  for (let i = 0; i < 5; i++) await lux(5); assert.strictEqual(await theme(), 'dark'); assert(/Sensor de luz: 5 lux → oscuro/.test(await tinfo()));
+  for (let i = 0; i < 5; i++) await lux(40); assert.strictEqual(await theme(), 'dark', 'sigue oscuro entre 20 y 60 lux');
+  await lux(100); assert.strictEqual(await theme(), 'dark', 'una lectura suelta no cambia el tema (media de 5)');
+  for (let i = 0; i < 5; i++) await lux(120); assert.strictEqual(await theme(), 'light');
+  console.log('TH2) Con sensor: oscuro <20 lux, claro >60 lux, sin parpadeos:', await tinfo());
+  // sensor con error (sin permiso): vuelve a la hora del sol
+  await page.evaluate(() => window.__als.onerror());
+  assert(/Sin sensor de luz/.test(await tinfo()));
+  // recargar conserva el modo; elegir otro tema detiene el sensor
+  await page.reload(); await page.waitForSelector('#theme', { state: 'attached' });
+  assert.strictEqual(await page.evaluate(() => document.getElementById('theme').value), 'luz'); assert(['light', 'dark'].includes(await theme()));
+  await page.click('#cfg'); await page.selectOption('#theme', 'dark');
+  assert.strictEqual(await page.evaluate(() => window.__alsStopped), true); assert.strictEqual(await tinfo(), ''); assert.strictEqual(await theme(), 'dark');
+  await page.selectOption('#theme', 'auto'); assert.strictEqual(await theme(), undefined);
+  await page.evaluate(o => { window.__off = o; }, offBefore);
+  await page.click('#sheet-x');
+  console.log('TH3) Persiste tras recargar y se detiene al elegir otro tema: OK');
 
   const real = errors.filter(e => !/status of (400|404|502)/.test(e)), n404 = errors.length - real.length;
   assert.deepStrictEqual(real, [], 'errores en la página: ' + real.join(' | '));
