@@ -33,7 +33,11 @@ body.rot #map{transition:transform .6s linear}
 body.rot .leaflet-control-container{display:none}
 .fav-icon>*{transform:rotate(var(--ur,0deg));transition:transform .6s linear}
 .mapbtn{width:46px;height:46px;border-radius:50%;background:var(--bg);color:var(--fg);border:1px solid var(--chip);box-shadow:0 1px 6px #0006;font-size:20px;padding:0}
-#compass,#zctl,#attr{display:none;position:absolute;z-index:1000}
+#compass,#zctl,#attr,#tilt{display:none;position:absolute;z-index:1000}
+#fade{display:none;position:absolute;left:0;right:0;top:0;height:24%;z-index:900;pointer-events:none;background:linear-gradient(var(--bg),transparent)}
+body.tilt #fade{display:block}
+body.rot #tilt{display:block;left:10px;bottom:84px;font-size:14px;font-weight:700}
+#map{will-change:transform}
 body.nav #compass{display:block;left:10px;bottom:30px;width:auto;border-radius:23px;padding:0 14px;font-size:14px;font-weight:600}
 body.rot #zctl{display:flex;flex-direction:column;gap:8px;right:10px;bottom:30px}
 body.rot #attr{display:block;left:0;right:0;bottom:2px;text-align:center;font-size:10px;color:var(--muted);pointer-events:none}
@@ -140,6 +144,8 @@ body.nav #msg{font-size:17px}
 <div id="mapwrap">
   <div id="map"></div>
   <button class="mapbtn" id="compass" aria-label="Cambiar orientación del mapa">🧭 Rumbo</button>
+  <button class="mapbtn" id="tilt" aria-label="Alternar vista 3D y 2D">3D</button>
+  <div id="fade"></div>
   <div id="zctl"><button class="mapbtn" id="zin" aria-label="Acercar">＋</button><button class="mapbtn" id="zout" aria-label="Alejar">－</button></div>
   <div id="attr">© OpenStreetMap</div>
 </div>
@@ -280,6 +286,11 @@ function project(rt, la, lo, wide) {
     if (d < best.d) best = { d, i, t };
   }
   best.along = rt.cum[best.i] + best.t * (rt.cum[best.i + 1] - rt.cum[best.i]);
+  if (!isFinite(best.d) || !rt.c[best.i + 1]) return best;
+  const a = rt.c[best.i], b = rt.c[best.i + 1];
+  best.pt = [a[0] + best.t * (b[0] - a[0]), a[1] + best.t * (b[1] - a[1])]; // tu posición "pegada" a la carretera
+  let j = best.i + 1; while (j < n - 1 && hav(a, rt.c[j]) < 8) j++;           // tramo de >8 m para que el rumbo no tiemble
+  best.hd = bearing(a, rt.c[j]);
   return best;
 }
 // Dónde estás respecto a la ruta: ¿fuera de ruta?, cuánto queda y cuál es la próxima maniobra
@@ -287,7 +298,7 @@ function evalFix(rt, la, lo, acc) {
   const thr = Math.max(45, (acc || 0) * 2);
   let pr = project(rt, la, lo, false);
   if (pr.d > thr) pr = project(rt, la, lo, true);
-  const out = { d: pr.d, off: pr.d > thr, i: pr.i, along: pr.along, left: Math.max(0, rt.total - pr.along), si: -1 };
+  const out = { d: pr.d, off: pr.d > thr, i: pr.i, along: pr.along, pt: pr.pt, hd: pr.hd, left: Math.max(0, rt.total - pr.along), si: -1 };
   if (!out.off) {
     out.si = rt.steps.findIndex(s => rt.cum[s.way_points[0]] > pr.along + 3);
     if (out.si >= 0) out.stepDist = rt.cum[rt.steps[out.si].way_points[0]] - pr.along;
@@ -929,6 +940,47 @@ $('voice').onclick = () => {
 let watchId = null, me = null, meAcc = null, wake = null, following = true;
 let offCount = 0, lastReroute = 0, rerouting = false, spoken = {};
 let curHead = null, lastPos = null, northUp = false, rotOn = false, rotCum = 0, alerted = {};
+let snap = null, disp = null, glide = null, raf = 0, lastDraw = 0, lastFix = null, badFixes = 0;
+let tiltOn = ls.get('tilt') !== '0';
+const TILT = 30, PERSP = 1000, USER_AT = 0.72; // inclinación (grados), perspectiva (px) y altura de tu posición en pantalla
+
+// Descarta lecturas malas del GPS: muy imprecisas (túneles, cañones urbanos) o saltos imposibles
+function acceptFix(la, lo, acc, ts) {
+  const now = Date.now();
+  if (lastFix) {
+    if (acc > 80 && now - lastFix.t < 10000) return false;
+    const dt = (ts - lastFix.ts) / 1000;
+    if (dt > 0 && hav([lastFix.la, lastFix.lo], [la, lo]) / dt > 80 && badFixes < 2) { badFixes++; return false; } // >288 km/h
+  }
+  badFixes = 0; lastFix = { la, lo, t: now, ts: ts || 0 };
+  return true;
+}
+// Tu posición se desliza entre lecturas del GPS (y avanza según tu velocidad si la siguiente tarda) en vez de dar saltos
+function glideTo(ll, speed, heading) {
+  const now = performance.now();
+  const from = disp ? disp.slice() : [ll.lat, ll.lng];
+  const dur = Math.max(300, Math.min(1500, glide ? now - glide.t0 : 1000));
+  glide = { from, to: [ll.lat, ll.lng], t0: now, dur, v: speed > 0.5 ? speed : 0, hd: heading };
+  if (!raf) raf = requestAnimationFrame(frame);
+}
+function frame(ts) {
+  raf = 0;
+  if (!me || !glide) return;
+  const g = glide, now = performance.now(), u = Math.min(1, (now - g.t0) / g.dur);
+  if (ts - lastDraw >= 30) {
+    lastDraw = ts;
+    let la = g.from[0] + (g.to[0] - g.from[0]) * u, lo = g.from[1] + (g.to[1] - g.from[1]) * u;
+    if (u >= 1 && g.v && typeof g.hd === 'number') { // sigue avanzando hasta 1,2 s según velocidad y rumbo
+      const m = g.v * Math.min(1200, now - g.t0 - g.dur) / 1000;
+      la += m * Math.cos(g.hd * RAD) / 111320; lo += m * Math.sin(g.hd * RAD) / (111320 * Math.cos(la * RAD));
+    }
+    disp = [la, lo];
+    const ll = L.latLng(la, lo);
+    me.setLatLng(ll); meAcc.setLatLng(ll);
+    if (following) map.panTo(ll, { animate: false });
+  }
+  if (u < 1 || g.v) raf = requestAnimationFrame(frame);
+}
 
 // Rumbo: el del GPS si te mueves; si no lo da, el calculado entre dos posiciones separadas >12 m
 function updHeading(la, lo, h, sp) {
@@ -941,30 +993,55 @@ const wrapEl = $('mapwrap'), mapEl = $('map');
 function lockMap(on) {
   ['dragging', 'touchZoom', 'doubleClickZoom', 'scrollWheel'].forEach(k => { if (map[k]) map[k][on ? 'disable' : 'enable'](); });
 }
+// Geometría del mapa girado: un contenedor cuadrado centrado en TU posición (a USER_AT de la altura) que cubre
+// toda la pantalla aunque gire; con inclinación hace falta más superficie por delante, que se recorta a 900 px
+function viewGeom() {
+  const W = wrapEl.clientWidth, H = wrapEl.clientHeight, P = PERSP, T = tiltOn ? TILT * RAD : 0, sn = Math.sin(T), cs = Math.cos(T);
+  const above = H * USER_AT, below = H * (1 - USER_AT);
+  const dA = Math.min(2500, above * P / Math.max(60, P * cs - above * sn)), dB = below * P / (P * cs + below * sn);
+  const R = Math.min(900, Math.ceil(Math.max(Math.hypot((W / 2) * (P + dA * sn) / P, dA), Math.hypot((W / 2) * (P - dB * sn) / P, dB))) + 10);
+  return { R, x: W / 2, y: above };
+}
+function applyGeom() {
+  const g = viewGeom();
+  Object.assign(mapEl.style, { width: 2 * g.R + 'px', height: 2 * g.R + 'px', left: g.x - g.R + 'px', top: g.y - g.R + 'px', right: 'auto', bottom: 'auto' });
+  map.invalidateSize({ animate: false });
+}
+function applyTransform() {
+  mapEl.style.transform = (tiltOn ? 'perspective(' + PERSP + 'px) rotateX(' + TILT + 'deg) ' : '') + 'rotate(' + (-rotCum) + 'deg)';
+  document.documentElement.style.setProperty('--ur', rotCum + 'deg'); // los iconos giran al revés y se ven derechos
+}
 function setRotation(deg) { // deg = rumbo que va arriba; null = norte arriba
   const want = deg !== null && deg !== undefined;
   if (want !== rotOn) {
     rotOn = want;
     document.body.classList.toggle('rot', rotOn);
-    if (rotOn) {
-      const W = wrapEl.clientWidth, H = wrapEl.clientHeight, D = Math.ceil(Math.hypot(W, H));
-      Object.assign(mapEl.style, { width: D + 'px', height: D + 'px', left: (W - D) / 2 + 'px', top: (H - D) / 2 + 'px', right: 'auto', bottom: 'auto' });
-      rotCum = deg;
-    } else {
+    document.body.classList.toggle('tilt', rotOn && tiltOn);
+    if (rotOn) { rotCum = deg; applyGeom(); applyTransform(); }
+    else {
       ['width', 'height', 'left', 'top', 'right', 'bottom', 'transform'].forEach(k => mapEl.style[k] = '');
       document.documentElement.style.removeProperty('--ur');
+      map.invalidateSize({ animate: false });
     }
     lockMap(rotOn);
-    map.invalidateSize({ animate: false });
     updBtns();
+    if (me && following) map.panTo(me.getLatLng(), { animate: false });
+    return;
   }
   if (!rotOn) return;
   const d = angDiff(((rotCum % 360) + 360) % 360, deg);
   if (Math.abs(d) < 2 && mapEl.style.transform) return; // evita temblores
   rotCum += d;
-  mapEl.style.transform = 'rotate(' + (-rotCum) + 'deg)';
-  document.documentElement.style.setProperty('--ur', rotCum + 'deg'); // los iconos giran al revés y se ven derechos
+  applyTransform();
 }
+$('tilt').onclick = () => {
+  tiltOn = !tiltOn; ls.set('tilt', tiltOn ? '1' : '0');
+  document.body.classList.toggle('tilt', rotOn && tiltOn);
+  if (rotOn) { applyGeom(); applyTransform(); }
+  updBtns();
+  say(tiltOn ? 'Vista 3D' : 'Vista 2D');
+};
+new ResizeObserver(() => { if (rotOn) applyGeom(); }).observe(wrapEl); // si el panel cambia de altura, tu posición sigue al 72 %
 function orient() { setRotation((navOn || freeOn) && !northUp && curHead !== null ? curHead : null); }
 $('compass').onclick = () => { northUp = rotOn; orient(); if (northUp) say('Mapa con el norte arriba'); else say('Mapa orientado en tu sentido de la marcha'); };
 $('zin').onclick = () => map.zoomIn();
@@ -988,21 +1065,22 @@ function updBtns() {
   $('go').textContent = active ? 'Parar' : 'Navegar';
   $('go').className = 'big' + (active ? ' stop' : '');
   $('compass').textContent = rotOn ? '🧭 Rumbo' : '🧭 Norte';
+  $('tilt').textContent = tiltOn ? '3D' : '2D';
   const f = $('follow');
   f.style.display = (active && following) ? 'none' : '';
   f.querySelector('span').textContent = watchId === null ? 'Seguir' : (!following ? 'Centrar' : 'Siguiendo');
   f.classList.toggle('on', watchId !== null && following);
 }
 
-function drawMe(ll, acc, heading) {
+function drawMe(ll, acc, heading, speed) {
   if (!me) {
     meAcc = L.circle(ll, { radius: acc, color: '#1a73e8', weight: 1, fillOpacity: .1, interactive: false }).addTo(map);
     me = L.marker(ll, { icon: meIcon, interactive: false, zIndexOffset: 1000 }).addTo(map);
-    if (following) map.setView(ll, navOn ? 17 : 16);
+    disp = [ll.lat, ll.lng]; glide = null;
+    if (following) map.setView(ll, (navOn || freeOn) ? 17 : 16);
   } else {
-    me.setLatLng(ll);
-    meAcc.setLatLng(ll).setRadius(acc);
-    if (following) map.panTo(ll, { animate: true, duration: .5 });
+    meAcc.setRadius(acc);
+    glideTo(ll, speed, heading);
   }
   const el = me.getElement() && me.getElement().querySelector('.mer');
   if (el) {
@@ -1014,12 +1092,16 @@ function drawMe(ll, acc, heading) {
 
 function onFix(p) {
   const la = p.coords.latitude, lo = p.coords.longitude, acc = p.coords.accuracy || 0;
+  if (!acceptFix(la, lo, acc, p.timestamp)) return;
   updHeading(la, lo, p.coords.heading, p.coords.speed);
-  drawMe(L.latLng(la, lo), acc, curHead);
-  orient();
-  if (navOn) navStep(la, lo, acc);
+  snap = null;
+  if (navOn) navStep(la, lo, acc); // si vas por la ruta, fija `snap` (tu posición sobre la carretera) y el rumbo de la ruta
   else if (freeOn) freeStep(la, lo, acc, p.coords.speed);
   else if (watchId !== null && $('msg').textContent === 'Buscando tu posición…') say('Siguiendo tu ubicación');
+  if (watchId === null) return; // la llegada paró todo
+  const at = snap || [la, lo];
+  drawMe(L.latLng(at[0], at[1]), acc, curHead, p.coords.speed);
+  orient();
 }
 
 async function reroute(la, lo, acc) {
@@ -1051,6 +1133,7 @@ function navStep(la, lo, acc) {
     return;
   }
   offCount = 0; route.last = e.i;
+  snap = e.pt; if (typeof e.hd === 'number') curHead = e.hd;
   if (e.left < 35) return arrive();
   if (e.si >= 0) {
     const st = route.steps[e.si];
@@ -1110,7 +1193,7 @@ function startWatch() {
   watchId = navigator.geolocation.watchPosition(onFix, err => {
     if (err.code === 1) { say('Permiso de ubicación denegado'); stopNav(); }
     else say('Sin señal GPS…');
-  }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
   return true;
 }
 function stopWatch() {
@@ -1118,6 +1201,8 @@ function stopWatch() {
   watchId = null;
   if (me) { me.remove(); meAcc.remove(); me = meAcc = null; }
   if (wake) { wake.release().catch(() => {}); wake = null; }
+  if (raf) cancelAnimationFrame(raf);
+  raf = 0; glide = null; disp = null; lastFix = null; badFixes = 0; snap = null;
   following = true; curHead = null; lastPos = null; alerted = {};
 }
 function stopNav(arrived) {
@@ -1166,7 +1251,7 @@ $('free').onclick = () => {
 // Si arrastras el mapa deja de centrarse en ti; el botón pasa a "Centrar"
 map.on('dragstart', () => { if (watchId !== null) { following = false; updBtns(); } });
 
-const BUILD = '2026-11-28 · calles nítidas + navegación libre'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
+const BUILD = '2026-11-29 · posición suave + vista 3D'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
 $('ver').textContent = 'Versión: ' + BUILD;
 updBtns();
 setVoiceBtn();

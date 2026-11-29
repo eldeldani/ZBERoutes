@@ -41,6 +41,7 @@ const INIT = `
     clearWatch: () => { cb = null; window.__watching = false; },
     getCurrentPosition: s => s({ coords: { latitude: ${START.lat}, longitude: ${START.lon} } }) } });
   window.__emit = (la, lo, acc, h, sp) => cb && cb({ coords: { latitude: la, longitude: lo, accuracy: acc, heading: h, speed: sp } });
+  window.__emitTs = (la, lo, acc, h, sp, ts) => cb && cb({ timestamp: ts, coords: { latitude: la, longitude: lo, accuracy: acc, heading: h, speed: sp } });
 `;
 
 function orsRoute(from) {
@@ -205,7 +206,7 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   console.log('5) Tras el giro:', await txt('nic'), await txt('nd'), '|', await txt('nt'));
   assert.strictEqual(await txt('nt'), 'Has llegado a tu destino');
   const rot = await page.evaluate(() => window.__markers.filter(m => m.isMe && !m.removed).pop().getElement().querySelector('.mer').style.transform);
-  console.log('6) Flecha rotada al rumbo:', rot); assert.strictEqual(rot, 'rotate(90deg)');
+  console.log('6) Flecha según el rumbo de la ruta (tramo norte):', rot); assert.strictEqual(rot, 'rotate(0deg)');
 
   const before = reqs.length;
   await page.evaluate(() => window.__off += 25000);
@@ -529,9 +530,60 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   await page.click('#go'); assert.strictEqual(await hasRot(), false);
   console.log('FL7) Navegación con ruta: mapa orientado al rumbo y restaurado al parar: OK');
 
+
+  // ---- Posición suave, pegada a la carretera, abajo y en 3D ----
+  const meMk = () => page.evaluate(() => { const m = window.__markers.filter(x => x.isMe && !x.removed).pop(); return m ? { la: m._ll.lat, lo: m._ll.lng } : null; });
+  const smx = 1 / (111320 * Math.cos(START.lat * Math.PI / 180)), smy = 1 / 111320;
+  const rawEmit = (la, lo, acc, h, sp, ts) => page.evaluate(a => window.__emitTs(...a), [la, lo, acc, h, sp, ts]);
+  await clearAll(); await mapClick(41.4, 2.15); await mapClick(41.42, 2.19);
+  await page.click('#go'); await emit(START.lat, START.lon, 8, 90, 13);
+  await page.waitForFunction(() => /km ·/.test(document.getElementById('msg').textContent));
+  await page.waitForTimeout(1700); // acaba cualquier desplazamiento pendiente
+  // SM1: 15 m al norte de la carretera -> el punto se dibuja sobre ella (y no a 15 m)
+  await emit(...at(500, 15), 8, 0, 13);
+  await page.waitForFunction(([lo]) => { const m = window.__markers.filter(x => x.isMe && !x.removed).pop(); return m && m._ll.lng >= lo - 2e-6; }, [START.lon + 500 * smx], { timeout: 4000 });
+  const sn = await meMk(); assert(Math.abs(sn.la - START.lat) < 0.3e-5, 'sobre la carretera, no a 15 m: ' + (sn.la - START.lat) / smy + ' m');
+  console.log('SM1) Fix a 15 m de la carretera: se dibuja sobre ella:', sn.la.toFixed(6));
+  // SM2: el rumbo sale de la ruta (este) aunque el GPS diga norte
+  assert(Math.abs((await frRot()) - 90) < 2, 'mapa orientado por la ruta: ' + await frTr());
+  // SM3: se desliza: justo tras la lectura sigue en el punto anterior y llega al nuevo
+  const prev = await meMk(); await emit(...at(560), 8, 90, 13);
+  const justAfter = await meMk(); assert(Math.abs(justAfter.lo - prev.lo) < 1e-7, 'aún no ha saltado');
+  await page.waitForFunction(([lo]) => { const m = window.__markers.filter(x => x.isMe && !x.removed).pop(); return m && m._ll.lng >= lo - 3e-5; }, [START.lon + 560 * smx], { timeout: 4000 });
+  console.log('SM3) La posición se desliza hasta la nueva lectura, sin saltos: OK');
+  // SM4: lectura muy imprecisa (200 m) con GPS reciente: se ignora
+  const pre = await meMk(); await emit(...at(900, 300), 200, 90, 13); await page.waitForTimeout(1700);
+  const post = await meMk(); assert(Math.abs(post.la - pre.la) < 3e-5 && post.lo - pre.lo < 90 * smx, 'ignorada: ' + JSON.stringify([pre, post]));
+  // SM5: salto imposible (5 km en 1 s): se ignora dos veces y a la tercera se acepta
+  await rawEmit(START.lat, START.lon + 700 * smx, 8, 90, 13, 1000000);
+  await rawEmit(START.lat + 5000 * smy, START.lon + 700 * smx, 8, 90, 13, 1001000);
+  await page.waitForTimeout(300); const j1 = await meMk(); assert(Math.abs(j1.la - START.lat) < 1e-4, 'salto ignorado');
+  await rawEmit(START.lat + 5000 * smy, START.lon + 700 * smx, 8, 90, 13, 1002000);
+  await rawEmit(START.lat + 5000 * smy, START.lon + 700 * smx, 8, 90, 13, 1003000); // tercera: ya es real
+  console.log('SM4/5) Lecturas imprecisas y saltos imposibles se descartan: OK');
+  await page.click('#go');
+
+  // SM6: 3D: transform con perspectiva e inclinación, tu posición al 72 % de la altura, botón 2D/3D
+  await clearAll(); await mapClick(41.4, 2.15); await mapClick(41.42, 2.19);
+  await page.click('#go'); await emit(START.lat, START.lon, 8, 90, 13);
+  await page.waitForFunction(() => /km ·/.test(document.getElementById('msg').textContent));
+  assert(await hasRot()); await page.waitForTimeout(200);
+  let g = await page.evaluate(() => { const m = document.getElementById('map'), w = document.getElementById('mapwrap'); return { tr: m.style.transform, w: parseFloat(m.style.width), h: parseFloat(m.style.height), l: parseFloat(m.style.left), t: parseFloat(m.style.top), W: w.clientWidth, H: w.clientHeight, tilt: document.body.classList.contains('tilt') }; });
+  assert(/perspective\(\d+px\) rotateX\(30deg\) rotate\(/.test(g.tr), g.tr); assert(g.tilt);
+  assert(Math.abs(g.l + g.w / 2 - g.W / 2) < 1 && Math.abs(g.t + g.h / 2 - g.H * 0.72) < 1, 'contenedor centrado en tu posición (72 % de la altura): ' + JSON.stringify(g));
+  assert(g.w === g.h && g.w <= 1820, 'contenedor acotado: ' + g.w);
+  await page.click('#tilt'); assert.strictEqual(await txt('tilt'), '2D');
+  g = await page.evaluate(() => ({ tr: document.getElementById('map').style.transform, tilt: document.body.classList.contains('tilt'), saved: localStorage.getItem('tilt') }));
+  assert(!/perspective/.test(g.tr) && /rotate\(-?[\d.]+deg\)/.test(g.tr) && !g.tilt && g.saved === '0', JSON.stringify(g));
+  await page.click('#tilt'); assert.strictEqual(await txt('tilt'), '3D');
+  assert(/perspective/.test(await frTr()));
+  console.log('SM6) Vista 3D (perspectiva+inclinación), posición abajo y botón 3D/2D: OK');
+  await page.click('#go');
+  assert.strictEqual(await frTr(), ''); assert.strictEqual(await page.$eval('#map', el => el.style.width), '');
+
   const real = errors.filter(e => !/status of (404|502)/.test(e)), n404 = errors.length - real.length;
   assert.deepStrictEqual(real, [], 'errores en la página: ' + real.join(' | '));
-  assert.strictEqual(n404, 4, 'solo los 404 simulados (2 junto a cámaras) y el 502 del resolvedor');
+  assert.strictEqual(n404, 6, 'solo los 404 simulados (2 junto a cámaras) y el 502 del resolvedor');
 
   // Capturas para revisar el aspecto (el mapa sale vacío porque Leaflet está simulado)
   await page.click('#xa'); await page.click('#xb');

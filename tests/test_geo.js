@@ -91,3 +91,13 @@ console.log('TODOS LOS TESTS DE NAVEGACIÓN OK');
   t(camerasAhead([], ...O, head, 8).length === 0, 'sin puntos');
   console.log('camerasAhead OK');
 }
+
+// ---- Posición pegada a la carretera y rumbo de la ruta ----
+{
+  const e1 = evalFix(rt, lat0 + 12 / 111320, lon0 + 500 * mx, 8);   // 12 m al norte del tramo este
+  assert(!e1.off && Math.abs(e1.pt[0] - lat0) < 1e-7 && Math.abs(e1.pt[1] - (lon0 + 500 * mx)) < 1e-6, 'pt sobre la ruta');
+  assert(Math.abs(e1.hd - 90) < 0.5, 'rumbo este: ' + e1.hd);
+  const e2 = evalFix(rt, lat0 + 500 * my, lon0 + 2000 * mx + 10 * mx, 8);
+  assert(!e2.off && Math.abs(e2.hd) < 0.5 || Math.abs(e2.hd - 360) < 0.5, 'rumbo norte: ' + e2.hd);
+  console.log('pt/hd de evalFix OK');
+}
