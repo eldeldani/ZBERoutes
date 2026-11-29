@@ -1,0 +1,13 @@
+{
+  "nota": "Cámaras ZBE sin coordenadas publicadas. La app las geocodifica con tu clave de HeiGIT y las dibuja en naranja (aproximadas).",
+  "puntos": [
+    {"n":"Sant Cugat: Av. Rius i Taulet / Av. Lluís Companys","q":"Avinguda Rius i Taulet & Avinguda de Lluís Companys, Sant Cugat del Vallès","c":[41.4720,2.0850],"f":"https://naciodigital.cat/sant-cugat/els-cinc-punts-on-subiquen-les-cameres-que-detectaran-els-infractors-de-la-zbe-de-sant-cugat_235251_102.html"},
+    {"n":"Sant Cugat: Rambla del Celler / C. Francesc de Moragas","q":"Rambla del Celler & Carrer de Francesc de Moragas, Sant Cugat del Vallès","c":[41.4720,2.0850],"f":"https://naciodigital.cat/sant-cugat/els-cinc-punts-on-subiquen-les-cameres-que-detectaran-els-infractors-de-la-zbe-de-sant-cugat_235251_102.html"},
+    {"n":"Sant Cugat: Pla del Vinyet / Rambla de Ribatallada","q":"Pla del Vinyet & Rambla de Ribatallada, Sant Cugat del Vallès","c":[41.4720,2.0850],"f":"https://naciodigital.cat/sant-cugat/els-cinc-punts-on-subiquen-les-cameres-que-detectaran-els-infractors-de-la-zbe-de-sant-cugat_235251_102.html"},
+    {"n":"Sant Cugat: Av. de Gràcia / Rambla de Ribatallada","q":"Avinguda de Gràcia & Rambla de Ribatallada, Sant Cugat del Vallès","c":[41.4720,2.0850],"f":"https://naciodigital.cat/sant-cugat/els-cinc-punts-on-subiquen-les-cameres-que-detectaran-els-infractors-de-la-zbe-de-sant-cugat_235251_102.html"},
+    {"n":"Sant Cugat: Av. Lluís Companys / C. de Martorell","q":"Avinguda de Lluís Companys & Carrer de Martorell, Sant Cugat del Vallès","c":[41.4720,2.0850],"f":"https://naciodigital.cat/sant-cugat/els-cinc-punts-on-subiquen-les-cameres-que-detectaran-els-infractors-de-la-zbe-de-sant-cugat_235251_102.html"},
+    {"n":"El Prat: C. Frederic Soler / C. Indústries","q":"Carrer de Frederic Soler & Carrer d'Indústries, El Prat de Llobregat","c":[41.3260,2.0940],"f":"https://metropoliabierta.elespanol.com/gran-barcelona/20251128/prat-instalara-camaras-multar-coches-nueva-zona-ultrabajas-emisiones/1003742710721_0.html"},
+    {"n":"El Prat: Passatge de l'Autovia","q":"Passatge de l'Autovia, El Prat de Llobregat","c":[41.3260,2.0940],"f":"https://metropoliabierta.elespanol.com/gran-barcelona/20251128/prat-instalara-camaras-multar-coches-nueva-zona-ultrabajas-emisiones/1003742710721_0.html"},
+    {"n":"El Prat: Ronda Llevant / C. Ignasi Iglesias","q":"Ronda de Llevant & Carrer d'Ignasi Iglesias, El Prat de Llobregat","c":[41.3260,2.0940],"f":"https://metropoliabierta.elespanol.com/gran-barcelona/20251128/prat-instalara-camaras-multar-coches-nueva-zona-ultrabajas-emisiones/1003742710721_0.html"}
+  ]
+}

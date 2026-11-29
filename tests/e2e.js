@@ -65,7 +65,7 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
   const ctx = await browser.newContext({ viewport: { width: 390, height: 780 }, acceptDownloads: true });
   const page = await ctx.newPage();
-  let altMode = 'ok'; const resolverReqs = [], errors = [], reqs = [], acReqs = [], searchReqs = [];
+  let altMode = 'ok', extraOn = false; const resolverReqs = [], errors = [], reqs = [], acReqs = [], searchReqs = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
   await page.addInitScript(INIT);
@@ -74,6 +74,7 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
     const rq = route.request(), u = new URL(rq.url());
     if (rq.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
     if (u.host === 'eldeldani.github.io') {
+      if (u.pathname.endsWith('/maps/pendientes.json') && !extraOn) return route.fulfill({ contentType: 'application/json', body: '{"puntos":[]}' });
       const rel = decodeURIComponent(u.pathname.replace('/ZBERoutes/', '')) || 'index.html';
       const f = REPO + '/' + rel;
       if (u.pathname.startsWith('/ZBERoutes/') && fs.existsSync(f) && fs.statSync(f).isFile()) {
@@ -687,6 +688,20 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   await page.evaluate(o => { window.__off = o; }, offBefore);
   await page.click('#sheet-x');
   console.log('TH3) Persiste tras recargar y se detiene al elegir otro tema: OK');
+
+  // EX) Cámaras sin coordenadas: se geocodifican, salen en naranja, se cachean y no se repiten peticiones
+  extraOn = true; searchReqs.length = 0;
+  await page.evaluate(() => localStorage.removeItem('geoextra'));
+  await page.reload();
+  await page.waitForFunction(() => /aprox/.test(document.getElementById('count').textContent));
+  const nPend = JSON.parse(fs.readFileSync(REPO + '/maps/pendientes.json', 'utf8')).puntos.length;
+  assert.strictEqual(searchReqs.filter(t => /Sant Cugat|Prat/.test(t)).length, nPend);
+  assert.ok(new RegExp(nPend + ' aprox').test(await txt('count')), await txt('count'));
+  searchReqs.length = 0; await page.reload();
+  await page.waitForFunction(() => /aprox/.test(document.getElementById('count').textContent));
+  assert.strictEqual(searchReqs.filter(t => /Sant Cugat|Prat/.test(t)).length, 0, 'segunda carga usa la caché');
+  extraOn = false;
+  console.log('EX1) Cámaras pendientes: geocodificadas una vez, en naranja y cacheadas: OK');
 
   const real = errors.filter(e => !/status of (400|404|502)/.test(e)), n404 = errors.length - real.length;
   assert.deepStrictEqual(real, [], 'errores en la página: ' + real.join(' | '));

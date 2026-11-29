@@ -442,8 +442,37 @@ const avoidLayer = L.layerGroup().addTo(map), routeLayer = L.layerGroup().addTo(
 function drawPts(fit) {
   avoidLayer.clearLayers();
   pts.forEach(p => L.circleMarker(p, { radius: 5, color: '#d93025', weight: 2, fillOpacity: .6 }).addTo(avoidLayer));
-  $('count').textContent = pts.length + ' puntos a evitar (' + files + ' archivos)';
+  extra.forEach(e => L.circleMarker([e.la, e.lo], { radius: 5, color: '#f57c00', weight: 2, fillOpacity: .6 }).bindTooltip(e.n + ' (aprox.)').addTo(avoidLayer));
+  $('count').textContent = (pts.length + extra.length) + ' puntos a evitar (' + files + ' archivos' + (extra.length ? ', ' + extra.length + ' aprox. en naranja' : '') + ')';
   if (fit && pts.length) map.fitBounds(L.latLngBounds(pts), { maxZoom: 12 });
+}
+
+// ---- Cámaras sin coordenadas publicadas (maps/pendientes.json): se geocodifican con tu clave y se guardan en el móvil ----
+const extra = [];
+async function loadExtra() {
+  const key = $('key').value.trim();
+  if (!key) return;
+  let list;
+  try { const r = await fetch('maps/pendientes.json'); if (!r.ok) return; list = (await r.json()).puntos || []; } catch (e) { return; }
+  let cache = {};
+  try { cache = JSON.parse(ls.get('geoextra') || '{}'); } catch (e) {}
+  let changed = false;
+  for (const it of list) {
+    let g = cache[it.q];
+    if (g === undefined) {
+      try {
+        const r = await fetch(API + 'pelias/v1/search?api_key=' + encodeURIComponent(key) + '&size=3&boundary.circle.lat=' + it.c[0] +
+          '&boundary.circle.lon=' + it.c[1] + '&boundary.circle.radius=4&text=' + encodeURIComponent(it.q));
+        if (!r.ok) continue; // sin red o sin cuota: se reintenta otro día
+        const f = ((await r.json()).features || [])[0];
+        g = f ? [f.geometry.coordinates[1], f.geometry.coordinates[0]] : null;
+        cache[it.q] = g; changed = true;
+      } catch (e) { continue; }
+    }
+    if (g) extra.push({ la: g[0], lo: g[1], n: it.n });
+  }
+  if (changed) try { ls.set('geoextra', JSON.stringify(cache)); } catch (e) {}
+  if (extra.length) { extra.forEach(e => pts.push([e.la, e.lo])); drawPts(false); }
 }
 
 // ---- KML / KMZ ----
@@ -1405,7 +1434,7 @@ themeAuto = (() => {
 })();
 if (ls.get('theme') === 'luz') themeAuto.start();
 
-const BUILD = '2026-11-29 · tema según la luz'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
+const BUILD = '2026-11-29 · cámaras extra (aprox.)'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
 $('ver').textContent = 'Versión: ' + BUILD;
 updBtns();
 setVoiceBtn();
@@ -1415,7 +1444,7 @@ const sharedText = (() => {
   try { const q = new URLSearchParams(location.search); return [q.get('url'), q.get('text'), q.get('title')].filter(Boolean).join(' '); }
   catch (e) { return ''; }
 })();
-loadMaps().then(() => {
+loadMaps().then(() => { loadExtra(); }).then(() => {
   if (!GM_RE.test(sharedText)) return;
   try { history.replaceState(null, '', location.pathname); } catch (e) {}
   importLink('b', sharedText);

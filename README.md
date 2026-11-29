@@ -33,6 +33,8 @@ Un navegador no puede abrirlos, así que hace falta un resolvedor gratuito en Cl
 
 Sustituye o añade archivos en [`maps/`](maps/) (KML o KMZ con puntos). La app los lista sola desde el repositorio, no hay que tocar código. No existe una fuente oficial de cámaras ZBE, así que conviene revisar de vez en cuando que el mapa esté al día. **Una cámara que no esté en el archivo no se evitará.**
 
+[`maps/pendientes.json`](maps/pendientes.json) lista cámaras de Sant Cugat y El Prat que la prensa sitúa por calles pero sin coordenadas. La app las geocodifica con tu clave de HeiGIT (una sola vez, se guardan en el móvil) y las dibuja en naranja como puntos aproximados. Cornellà (5 cámaras) y la Av. del Canal del Prat no se incluyen porque no hay calles concretas.
+
 ## Cómo está hecho
 
 - Un único [`index.html`](index.html) sin compilación, con Leaflet, OpenStreetMap y JSZip desde CDN.
