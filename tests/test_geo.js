@@ -1,5 +1,5 @@
 const fs = require('fs'), assert = require('assert');
-const G = new Function(fs.readFileSync(__dirname + '/.build/geo.js', 'utf8') + '; return { hav, squares, buildRoute, project, evalFix, fmt, sayDist, bearing, angDiff, camerasAhead, sunAlt };')();
+const G = new Function(fs.readFileSync(__dirname + '/.build/geo.js', 'utf8') + '; return { hav, squares, buildRoute, project, evalFix, fmt, sayDist, bearing, angDiff, camerasAhead, sunAlt, offroadM };')();
 const { hav, squares, buildRoute, evalFix, fmt, sayDist } = G;
 
 // Ruta sintética (formato ORS geojson): 2 km hacia el este, giro, 1 km hacia el norte. Puntos cada ~50 m.
@@ -115,4 +115,13 @@ console.log('TODOS LOS TESTS DE NAVEGACIÓN OK');
   assert(sunAlt(ms('2026-06-21T04:30:00Z'), 41.39, 2.17) > 0 && sunAlt(ms('2026-06-21T03:30:00Z'), 41.39, 2.17) < 0, 'amanecer de verano ~ 4:15 UTC');
   near(sunAlt(ms('2026-03-20T12:00:00Z'), 0, 0), 90 - 0 - 0, 3, 'equinoccio en el ecuador y meridiano 0: casi cenit');
   console.log('sunAlt OK');
+}
+
+// Pistas y caminos: metros por waytype 4/5 o superficie sin asfaltar, sin contar dos veces el solapamiento
+{
+  const { offroadM } = G;
+  const g = { geometry: { coordinates: coords }, properties: { extras: { waytype: { values: [[0, 10, 3], [10, 20, 5], [20, iEnd, 3]] }, surface: { values: [[0, 15, 1], [15, 25, 11], [25, iEnd, 3]] } } } };
+  assert(Math.abs(offroadM(g) - 750) < 20, 'offroad ' + offroadM(g)); // tramos 10-24 (unión de pista y sin asfaltar), 15 x 50 m
+  assert.strictEqual(offroadM({ geometry: { coordinates: coords }, properties: {} }), 0);
+  console.log('offroadM: OK');
 }

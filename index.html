@@ -361,6 +361,18 @@ function sunAlt(ms, lat, lon) {
   const H = ((18.697374558 + 24.06570982441908 * d) * 15 + lon) * RAD - ra;
   return Math.asin(Math.sin(lat * RAD) * Math.sin(dec) + Math.cos(lat * RAD) * Math.cos(dec) * Math.cos(H)) / RAD;
 }
+// Metros de la ruta por pista/camino o superficie sin asfaltar (ORS: waytype 4 = sendero, 5 = pista; surface 2, 8-12, 15-18 = sin asfaltar)
+function offroadM(f) {
+  const c = f && f.geometry && f.geometry.coordinates, ex = f && f.properties && f.properties.extras;
+  if (!c || !ex) return 0;
+  const bad = new Uint8Array(c.length);
+  const mark = (info, isBad) => ((info && info.values) || []).forEach(([a, b, v]) => { if (isBad(v)) for (let i = a; i < b && i < c.length - 1; i++) bad[i] = 1; });
+  mark(ex.waytype, v => v === 4 || v === 5);
+  mark(ex.surface, v => v === 2 || (v >= 8 && v <= 12) || (v >= 15 && v <= 18));
+  let m = 0;
+  for (let i = 0; i < c.length - 1; i++) if (bad[i]) m += hav([c[i][1], c[i][0]], [c[i + 1][1], c[i + 1][0]]);
+  return Math.round(m);
+}
 // ---- fin geometría ----
 
 // ---- enlaces ----
@@ -917,14 +929,16 @@ async function runAc(w, q, seq) {
 // ---- Ruta ----
 // Pide la ruta a ORS esquivando los puntos. Si origen o destino quedan dentro de una zona a evitar
 // (típico al salir de casa junto a una cámara) y ORS no encuentra ruta, reintenta sin esos puntos cercanos.
+const OFFROAD_MIN = 50; // m de pista tolerados (p. ej. el último tramo hasta el destino)
 async function fetchRoute(from, to, wantAlts) {
   const key = $('key').value.trim();
   if (!key) throw new Error('Falta la clave (en Ajustes)');
   ls.set('key', key);
   const rad = +$('rad').value || 40;
   const post = async (list, alts) => {
-    const body = { coordinates: [[from.lng, from.lat], [to.lng, to.lat]], instructions: true, language: 'es' };
-    if (list.length) body.options = { avoid_polygons: { type: 'MultiPolygon', coordinates: squares(list, rad) } };
+    const body = { coordinates: [[from.lng, from.lat], [to.lng, to.lat]], instructions: true, language: 'es', extra_info: ['waytype', 'surface'] };
+    body.options = { avoid_features: ['fords'] };
+    if (list.length) body.options.avoid_polygons = { type: 'MultiPolygon', coordinates: squares(list, rad) };
     if (alts) body.alternative_routes = { target_count: 3, weight_factor: 1.6, share_factor: 0.6 };
     const r = await fetch(API + 'openrouteservice/v2/directions/driving-car/geojson', {
       method: 'POST',
@@ -935,9 +949,11 @@ async function fetchRoute(from, to, wantAlts) {
   };
   let noAlts = false;
   // Con alternativas; si el servicio las rechaza (p. ej. ruta demasiado larga) se pide solo la mejor
+  let usedList = pts, withAlts = !!wantAlts;
   const attempt = async list => {
+    usedList = list; withAlts = !!wantAlts;
     let res = await post(list, wantAlts);
-    if (wantAlts && !res.r.ok && (res.r.status === 400 || res.r.status === 413 || res.r.status >= 500)) { noAlts = true; res = await post(list, false); }
+    if (wantAlts && !res.r.ok && (res.r.status === 400 || res.r.status === 413 || res.r.status >= 500)) { noAlts = true; withAlts = false; res = await post(list, false); }
     return res;
   };
   let { r, j } = await attempt(pts);
@@ -949,7 +965,13 @@ async function fetchRoute(from, to, wantAlts) {
     if (relaxed) ({ r, j } = await attempt(list));
   }
   if (!r.ok) throw new Error(errMsg(j, r));
-  const out = j.features.map(f => { f.relaxed = relaxed; return f; });
+  let feats = j.features;
+  // Solo vías circulables: si la mejor ruta pasa por pistas/caminos sin asfaltar, se piden alternativas y se elige la más limpia
+  if (!withAlts && !noAlts && offroadM(feats[0]) > OFFROAD_MIN) {
+    try { const x = await post(usedList, true); if (x.r.ok && x.j.features && x.j.features.length) feats = x.j.features; } catch (e) {}
+  }
+  const out = feats.map(f => { f.relaxed = relaxed; f.offroad = offroadM(f); return f; });
+  out.sort((a, b) => (a.offroad > OFFROAD_MIN ? a.offroad : 0) - (b.offroad > OFFROAD_MIN ? b.offroad : 0)); // estable: a igualdad, orden del servicio
   out.noAlts = noAlts;
   return out;
 }
@@ -970,7 +992,7 @@ function renderAlts() {
     const sm = f.properties.summary, dm = Math.round((sm.duration - t0) / 60);
     const b = document.createElement('button');
     b.className = 'alt' + (i === altIdx ? ' on' : '');
-    const t = document.createElement('b'); t.textContent = 'Ruta ' + (i + 1) + (i && dm ? ' (+' + dm + ' min)' : '');
+    const t = document.createElement('b'); t.textContent = 'Ruta ' + (i + 1) + (i && dm ? ' (+' + dm + ' min)' : '') + (f.offroad > OFFROAD_MIN ? ' ⚠' : '');
     b.append(t, (sm.distance / 1000).toFixed(1) + ' km · ' + Math.round(sm.duration / 60) + ' min');
     b.onclick = () => selectAlt(i);
     box.appendChild(b);
@@ -993,7 +1015,8 @@ function selectAlt(i, fit) {
   renderAlts();
   const s = f.properties.summary;
   say((alts.length > 1 ? 'Ruta ' + (i + 1) + ' de ' + alts.length + ': ' : '') + (s.distance / 1000).toFixed(1) + ' km · ' + Math.round(s.duration / 60) + ' min' +
-    (f.relaxed ? ' · ojo: no se evitan ' + f.relaxed + ' punto(s) pegados al origen/destino' : ''));
+    (f.relaxed ? ' · ojo: no se evitan ' + f.relaxed + ' punto(s) pegados al origen/destino' : '') +
+    (f.offroad > OFFROAD_MIN ? ' · ⚠ ' + (f.offroad / 1000).toFixed(1) + ' km por pista/camino sin asfaltar' : ''));
 }
 function showRoutes(list, fit) { alts = list; selectAlt(0, fit); }
 function showRoute(f, fit) { showRoutes([f], fit); }
@@ -1434,7 +1457,7 @@ themeAuto = (() => {
 })();
 if (ls.get('theme') === 'luz') themeAuto.start();
 
-const BUILD = '2026-11-29 · cámaras extra (aprox.)'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
+const BUILD = '2026-11-30 · solo vías asfaltadas'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
 $('ver').textContent = 'Versión: ' + BUILD;
 updBtns();
 setVoiceBtn();

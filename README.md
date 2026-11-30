@@ -48,3 +48,8 @@ Sustituye o añade archivos en [`maps/`](maps/) (KML o KMZ con puntos). La app l
 - Evitar puntos reduce el riesgo, pero no lo elimina: cerca del origen o del destino puede ser inevitable pasar junto a una cámara, y la app lo avisa.
 - Los límites de la API gratuita de HeiGIT son diarios y limitan las búsquedas y rutas.
 - No es una herramienta oficial ni un sustituto de la señalización: respeta siempre las normas de tráfico.
+
+
+## Solo vías asfaltadas
+
+La app pide a HeiGIT el tipo de vía y la superficie de cada tramo. Si la mejor ruta pasa por pistas, caminos o tramos sin asfaltar (más de 50 m), pide alternativas y pone primero la que menos lleva; si ninguna se libra, avisa con ⚠ y los km. Los vados se evitan siempre. Limitación: OpenStreetMap no siempre marca bien los accesos prohibidos o privados, así que una vía puede estar prohibida sin que el servicio lo sepa.

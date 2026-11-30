@@ -65,7 +65,7 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
   const ctx = await browser.newContext({ viewport: { width: 390, height: 780 }, acceptDownloads: true });
   const page = await ctx.newPage();
-  let altMode = 'ok', extraOn = false; const resolverReqs = [], errors = [], reqs = [], acReqs = [], searchReqs = [];
+  let altMode = 'ok', extraOn = false, trackMode = false; const resolverReqs = [], errors = [], reqs = [], acReqs = [], searchReqs = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
   await page.addInitScript(INIT);
@@ -103,11 +103,16 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
         if (/^Sagrada/.test(t)) return route.fulfill({ headers: CORS, json: { features: [{ geometry: { coordinates: [2.1744, 41.4036] }, properties: { label: 'Sagrada Família, Barcelona' } }] } });
         if (/^Nadaquever/.test(t)) return route.fulfill({ headers: CORS, json: { features: [] } });
         return route.fulfill({ headers: CORS, json: { features: [{ geometry: { coordinates: [2.17, 41.387] }, properties: { label: 'Plaça de Catalunya, Barcelona' } }] } }); }
-      const b = rq.postDataJSON(), polys = b.options ? b.options.avoid_polygons.coordinates.length : 0;
+      const b = rq.postDataJSON(), polys = b.options && b.options.avoid_polygons ? b.options.avoid_polygons.coordinates.length : 0;
       if (altMode === 'reject' && b.alternative_routes) { reqs.push({ alt: true, rejected: true, polys }); return route.fulfill({ status: 400, headers: CORS, json: { error: { code: 2004, message: 'alternative routes not available' } } }); }
       reqs.push({ to: b.coordinates[1], alt: !!b.alternative_routes, auth: rq.headers()['authorization'], polys, instr: b.instructions, lang: b.language, from: b.coordinates[0], url: u.pathname });
       const fromStart = Math.abs(b.coordinates[0][0] - START.lon) < 1e-7 && Math.abs(b.coordinates[0][1] - START.lat) < 1e-7;
       if (polys === 131 && fromStart) return route.fulfill({ status: 404, headers: CORS, json: { error: { code: 2010, message: 'Could not find routable point' } } });
+      if (trackMode) { // la mejor ruta va por una pista (waytype 5); la alternativa es asfalto
+        const fc = orsRoute(b.coordinates[0], true); if (!b.alternative_routes) fc.features.length = 1;
+        fc.features[0].properties.extras = { waytype: { values: [[0, 30, 5], [30, 60, 3]] } };
+        return route.fulfill({ headers: CORS, json: fc });
+      }
       return route.fulfill({ headers: CORS, json: orsRoute(b.coordinates[0], !!b.alternative_routes) });
     }
     return route.fulfill({ status: 204, body: '' });
@@ -688,6 +693,16 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   await page.evaluate(o => { window.__off = o; }, offBefore);
   await page.click('#sheet-x');
   console.log('TH3) Persiste tras recargar y se detiene al elegir otro tema: OK');
+
+  // PI) Pistas/caminos: la ruta limpia pasa delante; si la mejor tiene pista se piden alternativas
+  trackMode = true; const n0 = reqs.length;
+  const pr = await page.evaluate(async () => { const rs = await fetchRoute(L.latLng(41.39, 2.17), L.latLng(41.4, 2.18), false); return rs.map(f => f.offroad); });
+  assert.strictEqual(reqs.length - n0, 2, 'primera petición + una con alternativas');
+  assert.strictEqual(reqs[reqs.length - 1].alt, true);
+  assert.strictEqual(pr[0], 0, 'la ruta sin pistas va primero'); assert.ok(pr[1] > 1000, 'la otra lleva ~1,5 km de pista: ' + pr[1]);
+  assert.ok(reqs[n0].url && true);
+  trackMode = false;
+  console.log('PI1) Evita pistas: pide alternativas y pone primero la ruta asfaltada: OK');
 
   // EX) Cámaras sin coordenadas: se geocodifican, salen en naranja, se cachean y no se repiten peticiones
   extraOn = true; searchReqs.length = 0;
