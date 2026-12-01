@@ -176,7 +176,7 @@ body.nav #msg{font-size:17px}
     <button class="tool idle" id="free"><i>🧭</i><span>Libre</span></button>
     <button class="tool idle" id="loc"><i>📍</i><span>Estoy aquí</span></button>
     <button class="tool idle" id="favs"><i>⭐</i><span>Favoritos</span></button>
-    <button class="tool" id="follow"><i>🎯</i><span>Seguir</span></button>
+    <button class="tool" id="follow"><i>🎯</i><span>Centrar</span></button>
     <button class="tool" id="voice" aria-pressed="true"><i>🔊</i><span>Voz</span></button>
     <button class="tool idle" id="gpx"><i>⤓</i><span>GPX</span></button>
     <button class="tool idle" id="cfg"><i>⚙️</i><span>Ajustes</span></button>
@@ -1235,9 +1235,7 @@ function updBtns() {
   $('compass').textContent = rotOn ? '🧭 Rumbo' : '🧭 Norte';
   $('tilt').textContent = tiltOn ? '3D' : '2D';
   const f = $('follow');
-  f.style.display = (active && following) ? 'none' : '';
-  f.querySelector('span').textContent = watchId === null ? 'Seguir' : (!following ? 'Centrar' : 'Siguiendo');
-  f.classList.toggle('on', watchId !== null && following);
+  f.style.display = (watchId !== null && !following) ? '' : 'none'; // solo aparece si arrastras el mapa mientras te sigue
 }
 
 function drawMe(ll, acc, heading, speed) {
@@ -1432,14 +1430,8 @@ $('go').onclick = () => {
   updBtns();
   if (me) { map.setView(me.getLatLng(), 17); }
 };
-$('follow').onclick = () => {
-  if (watchId !== null) {
-    if (!following) { following = true; if (me) map.panTo(me.getLatLng()); return updBtns(); }
-    if (!navOn && !freeOn) { stopWatch(); updBtns(); say('Seguimiento detenido'); }
-    return;
-  }
-  following = true;
-  if (startWatch()) say('Buscando tu posición…');
+$('follow').onclick = () => { // "Centrar": vuelve a centrarse en ti tras arrastrar el mapa
+  following = true; if (me) map.panTo(me.getLatLng());
   updBtns();
 };
 $('free').onclick = () => {
@@ -1495,7 +1487,7 @@ themeAuto = (() => {
 })();
 if (ls.get('theme') === 'luz') themeAuto.start();
 
-const BUILD = '2026-12-01 · asfalto estricto'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
+const BUILD = '2026-12-01 · sin botón Seguir'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
 $('ver').textContent = 'Versión: ' + BUILD;
 updBtns();
 setVoiceBtn();

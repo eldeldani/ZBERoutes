@@ -249,13 +249,15 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   assert(!(await nav())); assert.strictEqual(await txt('msg'), 'Navegación detenida');
   console.log('9) Parar y botón de voz: OK');
 
-  const fol = () => page.$eval('#follow span', e => e.textContent);
-  await page.click('#follow'); await emit(...at(0)); await settle();
-  assert.strictEqual(await fol(), 'Siguiendo');
-  await page.evaluate(() => window.__h.dragstart()); assert.strictEqual(await fol(), 'Centrar');
-  await page.click('#follow'); assert.strictEqual(await fol(), 'Siguiendo');
-  await page.click('#follow'); assert.strictEqual(await fol(), 'Seguir');
-  console.log('10) Seguir / Centrar / Siguiendo: OK');
+  // Ya no hay botón Seguir: "Centrar" solo aparece al arrastrar el mapa mientras navegas
+  const fvis = () => page.$eval('#follow', e => getComputedStyle(e).display !== 'none');
+  assert.strictEqual(await fvis(), false);
+  await page.click('#free'); await emit(...at(0)); await settle();
+  assert.strictEqual(await fvis(), false);
+  await page.evaluate(() => window.__h.dragstart()); assert.strictEqual(await fvis(), true); assert.strictEqual(await txt('follow'), '🎯Centrar');
+  await page.click('#follow'); assert.strictEqual(await fvis(), false);
+  await page.click('#go'); assert(!(await nav()));
+  console.log('10) Centrar solo tras arrastrar el mapa, sin botón Seguir: OK');
 
   // ================= FAVORITOS =================
   // P1: guardar el origen con la ☆ y un toque en "Casa"
