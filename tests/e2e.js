@@ -108,9 +108,11 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
       reqs.push({ to: b.coordinates[1], alt: !!b.alternative_routes, auth: rq.headers()['authorization'], polys, instr: b.instructions, lang: b.language, from: b.coordinates[0], url: u.pathname });
       const fromStart = Math.abs(b.coordinates[0][0] - START.lon) < 1e-7 && Math.abs(b.coordinates[0][1] - START.lat) < 1e-7;
       if (polys === 131 && fromStart) return route.fulfill({ status: 404, headers: CORS, json: { error: { code: 2010, message: 'Could not find routable point' } } });
-      if (trackMode) { // la mejor ruta va por una pista (waytype 5); la alternativa es asfalto
+      if (trackMode) { // 'sucio': siempre va por pista; 'bloqueable': queda limpia en cuanto se envían cuadrados extra; 'alt': solo la alternativa es asfalto
         const fc = orsRoute(b.coordinates[0], true); if (!b.alternative_routes) fc.features.length = 1;
-        fc.features[0].properties.extras = { waytype: { values: [[0, 30, 5], [30, 60, 3]] } };
+        const dirty = { waytype: { values: [[0, 30, 5], [30, 60, 3]] } };
+        if (trackMode === 'sucio' || (trackMode === 'bloqueable' && polys <= 131) || trackMode === 'alt') fc.features[0].properties.extras = dirty;
+        if ((trackMode === 'sucio' || (trackMode === 'bloqueable' && polys <= 131)) && fc.features[1]) fc.features[1].properties.extras = dirty;
         return route.fulfill({ headers: CORS, json: fc });
       }
       return route.fulfill({ headers: CORS, json: orsRoute(b.coordinates[0], !!b.alternative_routes) });
@@ -694,15 +696,20 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   await page.click('#sheet-x');
   console.log('TH3) Persiste tras recargar y se detiene al elegir otro tema: OK');
 
-  // PI) Pistas/caminos: la ruta limpia pasa delante; si la mejor tiene pista se piden alternativas
-  trackMode = true; const n0 = reqs.length;
-  const pr = await page.evaluate(async () => { const rs = await fetchRoute(L.latLng(41.39, 2.17), L.latLng(41.4, 2.18), false); return rs.map(f => f.offroad); });
-  assert.strictEqual(reqs.length - n0, 2, 'primera petición + una con alternativas');
-  assert.strictEqual(reqs[reqs.length - 1].alt, true);
-  assert.strictEqual(pr[0], 0, 'la ruta sin pistas va primero'); assert.ok(pr[1] > 1000, 'la otra lleva ~1,5 km de pista: ' + pr[1]);
-  assert.ok(reqs[n0].url && true);
+  // PI) Asfalto estricto: se descartan las rutas con pista; si hace falta se bloquean los tramos y se repite
+  const getR = () => page.evaluate(async () => { try { const rs = await fetchRoute(L.latLng(41.39, 2.17), L.latLng(41.4, 2.18), false); return { off: rs.map(f => f.offroad) }; } catch (e) { return { err: e.message }; } });
+  trackMode = 'alt'; let n0 = reqs.length; let pr = await getR();
+  assert.deepStrictEqual(pr.off, [0], 'solo queda la alternativa asfaltada'); assert.strictEqual(reqs.length - n0, 2);
+  trackMode = 'bloqueable'; n0 = reqs.length; pr = await getR();
+  assert.deepStrictEqual(pr.off, [0]); assert.ok(reqs.length - n0 >= 2 && reqs[reqs.length - 1].polys > 131, 'reintenta con cuadrados extra: ' + JSON.stringify(reqs.slice(n0).map(r => r.polys)));
+  trackMode = 'sucio'; n0 = reqs.length; pr = await getR();
+  assert.ok(/solo por asfalto/.test(pr.err || ''), 'sin ruta limpia da error: ' + JSON.stringify(pr));
+  assert.ok(reqs.length - n0 <= 8, 'no se queda en bucle: ' + (reqs.length - n0));
+  await page.evaluate(() => { document.getElementById('strict').checked = false; });
+  pr = await getR(); assert.ok(pr.off && pr.off[0] > 1000, 'con el interruptor apagado devuelve la ruta con pista');
+  await page.evaluate(() => { document.getElementById('strict').checked = true; });
   trackMode = false;
-  console.log('PI1) Evita pistas: pide alternativas y pone primero la ruta asfaltada: OK');
+  console.log('PI1) Asfalto estricto: descarta pistas, bloquea tramos y reintenta, error si no hay ruta limpia: OK');
 
   // EX) Cámaras sin coordenadas: se geocodifican, salen en naranja, se cachean y no se repiten peticiones
   extraOn = true; searchReqs.length = 0;

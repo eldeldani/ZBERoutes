@@ -50,6 +50,8 @@ Sustituye o añade archivos en [`maps/`](maps/) (KML o KMZ con puntos). La app l
 - No es una herramienta oficial ni un sustituto de la señalización: respeta siempre las normas de tráfico.
 
 
-## Solo vías asfaltadas
+## Solo asfalto (estricto)
 
-La app pide a HeiGIT el tipo de vía y la superficie de cada tramo. Si la mejor ruta pasa por pistas, caminos o tramos sin asfaltar (más de 50 m), pide alternativas y pone primero la que menos lleva; si ninguna se libra, avisa con ⚠ y los km. Los vados se evitan siempre. Limitación: OpenStreetMap no siempre marca bien los accesos prohibidos o privados, así que una vía puede estar prohibida sin que el servicio lo sepa.
+Por defecto (interruptor «Solo asfalto» en Ajustes) la app descarta cualquier ruta con más de 30 m de pista, camino o superficie sin asfaltar (se ignoran los 150 m junto al origen y al destino). Pide a HeiGIT el tipo de vía y la superficie de cada tramo; si la mejor ruta los lleva, prueba las alternativas y, si todas los llevan, bloquea esos tramos con pequeños cuadrados de 12 m y vuelve a pedir la ruta (hasta 6 veces). Si no consigue una ruta limpia, da un error en vez de mostrarla. Los vados se evitan siempre.
+
+Limitaciones: depende de cómo esté etiquetado OpenStreetMap. Un camino sin superficie indicada no se detecta, y una carretera asfaltada mal etiquetada como pista puede provocar un rodeo o un «no hay ruta».

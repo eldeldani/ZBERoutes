@@ -1,5 +1,5 @@
 const fs = require('fs'), assert = require('assert');
-const G = new Function(fs.readFileSync(__dirname + '/.build/geo.js', 'utf8') + '; return { hav, squares, buildRoute, project, evalFix, fmt, sayDist, bearing, angDiff, camerasAhead, sunAlt, offroadM };')();
+const G = new Function(fs.readFileSync(__dirname + '/.build/geo.js', 'utf8') + '; return { hav, squares, buildRoute, project, evalFix, fmt, sayDist, bearing, angDiff, camerasAhead, sunAlt, offroadM, offroadPts, badSegs };')();
 const { hav, squares, buildRoute, evalFix, fmt, sayDist } = G;
 
 // Ruta sintética (formato ORS geojson): 2 km hacia el este, giro, 1 km hacia el norte. Puntos cada ~50 m.
@@ -124,4 +124,14 @@ console.log('TODOS LOS TESTS DE NAVEGACIÓN OK');
   assert(Math.abs(offroadM(g) - 750) < 20, 'offroad ' + offroadM(g)); // tramos 10-24 (unión de pista y sin asfaltar), 15 x 50 m
   assert.strictEqual(offroadM({ geometry: { coordinates: coords }, properties: {} }), 0);
   console.log('offroadM: OK');
+}
+
+{
+  const { offroadM, offroadPts } = G;
+  const g = { geometry: { coordinates: coords }, properties: { extras: { waytype: { values: [[0, 10, 5], [10, 30, 3], [30, 34, 5], [34, iEnd, 3]] } } } };
+  const ends = [[lat0, lon0], at(3000)]; // el tramo 0-10 (0-500 m) queda a >150 m del origen salvo los primeros 150 m
+  assert(Math.abs(offroadM(g) - 14 * 50) < 15);
+  assert(offroadM(g, ends) < 14 * 50 && offroadM(g, ends) >= 11 * 50 - 15, 'sin extremos: ' + offroadM(g, ends)); // los tramos 0-2 (a <150 m del origen) no cuentan
+  const pts20 = offroadPts(g, ends); assert(pts20.length > 20 && pts20.every(p => hav(p, ends[0]) > 100));
+  console.log('badSegs/offroadPts: OK');
 }
