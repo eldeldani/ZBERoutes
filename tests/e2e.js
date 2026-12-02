@@ -483,11 +483,25 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   await emit(...at(-400), 8, null, null);
   assert(/muévete para detectar el rumbo/.test(await txt('msg'))); assert.strictEqual(await hasRot(), true, 'tu posición ya va abajo aunque aún no haya rumbo');
   assert(Math.abs(await frRot()) < 1 || Math.abs(await frRot() - 360) < 1, 'norte arriba hasta tener rumbo: ' + await frTr());
-  // rumbo calculado por desplazamiento (el GPS no da heading): >12 m hacia el este
-  await emit(...at(-380), 8, null, null);
+  // rumbo calculado por desplazamiento (el GPS no da heading): >20 m hacia el este
+  await emit(...at(-370), 8, null, null);
   assert.strictEqual(await hasRot(), true);
   assert(Math.abs((await frRot()) - 90) < 2, 'mapa girado al este: ' + await frTr());
   console.log('FL2) Sin heading del GPS: rumbo por desplazamiento y mapa girado a', await frRot() + '°');
+
+  // FLH) Rumbo estable: parado o muy despacio el GPS da rumbos falsos (incluso opuestos) y el mapa no debe girar
+  await emit(...at(-368), 8, 90, 12);
+  await emit(...at(-368), 8, 270, 0.4);                       // parado: rumbo basura
+  assert(Math.abs((await frRot()) - 90) < 2, 'parado: sigue al este ' + await frTr());
+  await emit(...at(-367), 8, 270, 2);                         // despacio (<3 m/s): se ignora el rumbo del GPS
+  assert(Math.abs((await frRot()) - 90) < 2, 'despacio: sigue al este ' + await frTr());
+  await emit(...at(-366), 8, 270, 6);                         // 6 m/s con vuelta de 180° sin confirmar: se retiene
+  assert(Math.abs((await frRot()) - 90) < 2, 'vuelta sin confirmar: sigue al este ' + await frTr());
+  await emit(...at(-365), 8, 270, 6);                         // la siguiente lectura lo confirma: giro real
+  assert(Math.abs(((await frRot()) - 270 + 540) % 360 - 180) < 2, 'giro confirmado: ' + await frTr());
+  await emit(...at(-364), 8, 90, 12);                         // vuelve a ir al este (a >8 m/s se acepta directo)
+  assert(Math.abs(((await frRot()) - 90 + 540) % 360 - 180) < 2, await frTr());
+  console.log('FLH) Rumbo estable al ir despacio o parado, y un giro real se acepta tras confirmarlo: OK');
 
   // lejos de todo (>200 m): sin aviso
   await emit(...at(-300), 8, 90, 10);

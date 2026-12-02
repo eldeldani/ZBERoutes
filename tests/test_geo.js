@@ -1,5 +1,5 @@
 const fs = require('fs'), assert = require('assert');
-const G = new Function(fs.readFileSync(__dirname + '/.build/geo.js', 'utf8') + '; return { hav, squares, buildRoute, project, evalFix, fmt, sayDist, bearing, angDiff, camerasAhead, sunAlt, offroadM, offroadPts, badSegs };')();
+const G = new Function(fs.readFileSync(__dirname + '/.build/geo.js', 'utf8') + '; return { hav, squares, buildRoute, project, evalFix, fmt, sayDist, bearing, angDiff, camerasAhead, sunAlt, offroadM, offroadPts, badSegs, nextHeading };')();
 const { hav, squares, buildRoute, evalFix, fmt, sayDist } = G;
 
 // Ruta sintética (formato ORS geojson): 2 km hacia el este, giro, 1 km hacia el norte. Puntos cada ~50 m.
@@ -134,4 +134,15 @@ console.log('TODOS LOS TESTS DE NAVEGACIÓN OK');
   assert(offroadM(g, ends) < 14 * 50 && offroadM(g, ends) >= 11 * 50 - 15, 'sin extremos: ' + offroadM(g, ends)); // los tramos 0-2 (a <150 m del origen) no cuentan
   const pts20 = offroadPts(g, ends); assert(pts20.length > 20 && pts20.every(p => hav(p, ends[0]) > 100));
   console.log('badSegs/offroadPts: OK');
+}
+
+{
+  const { nextHeading } = G;
+  let r = nextHeading(null, null, 90, 0); assert.deepStrictEqual(r, { head: 90, pend: null });
+  r = nextHeading(90, null, 100, 1); assert.strictEqual(r.head, 100);                       // cambio pequeño: pasa
+  r = nextHeading(90, null, 270, 2); assert.deepStrictEqual(r, { head: 90, pend: 270 });     // vuelta de 180° a poca velocidad: se retiene
+  r = nextHeading(r.head, r.pend, 265, 2); assert.deepStrictEqual(r, { head: 265, pend: null }); // confirmada: giro real
+  r = nextHeading(90, 270, 200, 2); assert.deepStrictEqual(r, { head: 90, pend: 200 });        // otra lectura distinta: sigue retenido
+  r = nextHeading(90, null, 270, 12); assert.strictEqual(r.head, 270);                       // a >8 m/s se acepta
+  console.log('nextHeading: OK');
 }

@@ -337,6 +337,14 @@ function bearing(a, b) {
   return (Math.atan2(y, x) / RAD + 360) % 360;
 }
 const angDiff = (a, b) => ((b - a + 540) % 360) - 180;
+// Filtro de rumbo: a poca velocidad el GPS da rumbos falsos (incluso opuestos). Un cambio de >100° a menos de 8 m/s solo se acepta
+// si la lectura siguiente lo confirma (±40°): un giro en U real tarda un instante, un fallo del GPS no se repite.
+function nextHeading(cur, pend, h, sp) {
+  if (cur === null) return { head: h, pend: null };
+  if (Math.abs(angDiff(cur, h)) <= 100 || sp >= 8) return { head: h, pend: null };
+  if (pend !== null && Math.abs(angDiff(pend, h)) < 40) return { head: h, pend: null };
+  return { head: cur, pend: h };
+}
 // Puntos por delante en la dirección de marcha: a menos de maxD, no detrás de ti y a menos de
 // max(40 m, 1,5 × precisión GPS) del eje de la marcha. Devuelve [{i, d, along, off}] del más cercano al más lejano.
 function camerasAhead(pts, la, lo, heading, acc, maxD = 200) {
@@ -1149,11 +1157,16 @@ function frame(ts) {
   if (u < 1 || g.v) raf = requestAnimationFrame(frame);
 }
 
-// Rumbo: el del GPS si te mueves; si no lo da, el calculado entre dos posiciones separadas >12 m
+// Rumbo: el del GPS si vas a más de ~11 km/h; si no lo da, el calculado entre dos posiciones separadas >20 m (solo si te mueves).
+// Parado o muy despacio se conserva el último rumbo, y los cambios bruscos de sentido pasan por nextHeading.
+let pendHead = null;
 function updHeading(la, lo, h, sp) {
-  if (typeof h === 'number' && !isNaN(h) && sp > 1.5) { curHead = h; lastPos = [la, lo]; }
+  const v = typeof sp === 'number' && !isNaN(sp) ? sp : null;
+  let cand = null;
+  if (typeof h === 'number' && !isNaN(h) && v !== null && v >= 3) { cand = h; lastPos = [la, lo]; }
   else if (!lastPos) lastPos = [la, lo];
-  else if (hav(lastPos, [la, lo]) >= 12) { curHead = bearing(lastPos, [la, lo]); lastPos = [la, lo]; }
+  else if ((v === null || v >= 2) && hav(lastPos, [la, lo]) >= 20) { cand = bearing(lastPos, [la, lo]); lastPos = [la, lo]; }
+  if (cand !== null) { const r = nextHeading(curHead, pendHead, cand, v || 0); curHead = r.head; pendHead = r.pend; }
 }
 // Mapa girado en el sentido de la marcha: se gira un contenedor más grande (la diagonal) para que no se vean bordes
 const wrapEl = $('mapwrap'), mapEl = $('map');
@@ -1406,7 +1419,7 @@ function stopWatch() {
   if (wake) { wake.release().catch(() => {}); wake = null; }
   if (raf) cancelAnimationFrame(raf);
   raf = 0; glide = null; disp = null; lastFix = null; badFixes = 0; snap = null;
-  following = true; curHead = null; lastPos = null; alerted = {};
+  following = true; curHead = null; lastPos = null; pendHead = null; alerted = {};
 }
 function stopNav(arrived) {
   navOn = false; freeOn = false; detour = false; offCount = 0; spoken = {}; softSeen = {};
@@ -1487,7 +1500,7 @@ themeAuto = (() => {
 })();
 if (ls.get('theme') === 'luz') themeAuto.start();
 
-const BUILD = '2026-12-01 · sin botón Seguir'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
+const BUILD = '2026-12-02 · rumbo estable'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
 $('ver').textContent = 'Versión: ' + BUILD;
 updBtns();
 setVoiceBtn();
