@@ -89,6 +89,9 @@ body.rot #attr{display:block;left:0;right:0;bottom:2px;text-align:center;font-si
 #nav .ic{font-size:46px;line-height:1;min-width:54px;text-align:center}
 #nav .dist{font-size:28px;font-weight:700;line-height:1.1}
 #nav .txt{font-size:17px;line-height:1.25}
+#lanes{display:flex;gap:4px;margin-top:6px}
+#lanes .ln{min-width:34px;padding:3px 4px;border-radius:6px;text-align:center;font-size:20px;line-height:1.2;border:2px solid rgba(255,255,255,.35);opacity:.45}
+#lanes .ln.ok{opacity:1;background:#fff;color:#1a73e8;border-color:#fff;font-weight:700}
 #nav.warn{background:#c5221f}
 #nav.soft{background:rgba(32,33,36,.93);padding-top:max(6px,env(safe-area-inset-top));padding-bottom:6px;gap:10px}
 #nav.soft .ic{font-size:26px;min-width:34px}
@@ -132,7 +135,7 @@ body.nav #msg{font-size:17px}
 <body>
 <div id="nav">
   <div class="ic" id="nic">⬆</div>
-  <div><div class="dist" id="nd"></div><div class="txt" id="nt"></div></div>
+  <div><div class="dist" id="nd"></div><div class="txt" id="nt"></div><div id="lanes" hidden></div></div>
   <button id="detour" hidden>Desvío</button>
 </div>
 
@@ -399,6 +402,56 @@ function offroadPts(f, ends) {
     for (let k = 0; k <= n; k++) out.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
   });
   return out;
+}
+// ---- Carriles (OpenStreetMap: turn:lanes) ----
+// Qué indicaciones de carril valen para cada tipo de maniobra de ORS (0 izq., 1 der., 2/3 cerrada, 4/5 ligera, 9 vuelta en U, 12/13 mantenerse)
+const LANE_OK = { 0: ['left', 'slight_left', 'sharp_left'], 1: ['right', 'slight_right', 'sharp_right'], 2: ['sharp_left', 'left'], 3: ['sharp_right', 'right'],
+  4: ['slight_left', 'left'], 5: ['slight_right', 'right'], 9: ['reverse'], 12: ['slight_left', 'left', 'merge_to_left'], 13: ['slight_right', 'right', 'merge_to_right'] };
+const LANE_GLYPH = { left: '⬅', slight_left: '↖', sharp_left: '↙', through: '⬆', slight_right: '↗', right: '➡', sharp_right: '↘', reverse: '↩', merge_to_left: '↖', merge_to_right: '↗', none: '⬆' };
+const parseLanes = str => String(str).split('|').map(l => { const t = l.split(';').map(x => x.trim()).filter(Boolean); return t.length ? t : ['none']; });
+// Texto de turn:lanes que vale para tu sentido de marcha (forward = recorres los nodos de la vía en su orden), o null si no es seguro
+function lanesTag(tags, forward) {
+  const ow = tags.oneway, one = ow === 'yes' || ow === '1' || ow === 'true' || tags.junction === 'roundabout', rev = ow === '-1';
+  if (one || rev) { if (rev ? forward : !forward) return null; return tags['turn:lanes'] || tags['turn:lanes:' + (forward ? 'forward' : 'backward')] || null; }
+  return tags['turn:lanes:' + (forward ? 'forward' : 'backward')] || null;
+}
+// Carriles de la vía de aproximación: [{t: [indicaciones], ok}] o null si no hay datos útiles (sin carril válido o todos valen)
+function laneInfo(tags, forward, type) {
+  const accept = LANE_OK[type], txt = lanesTag(tags, forward);
+  if (!accept || !txt) return null;
+  const lanes = parseLanes(txt).map(t => ({ t, ok: t.some(x => accept.includes(x)) }));
+  const n = lanes.filter(l => l.ok).length;
+  return n === 0 || n === lanes.length || lanes.length < 2 ? null : lanes;
+}
+// Punto de la ruta unos m antes de la maniobra i y rumbo de la ruta ahí
+function approachPoint(rt, i, back = 30) {
+  let j = i; while (j > 0 && rt.cum[i] - rt.cum[j] < back) j--;
+  const k = Math.min(rt.c.length - 1, j + 1);
+  return { p: rt.c[j], hd: bearing(rt.c[j], rt.c[k]) };
+}
+// Elige entre las vías (con geometría [{lat,lon}] y tags) la que recorres en la aproximación: cercana (<20 m) y con tu mismo sentido o el contrario
+function matchWay(ways, ap) {
+  let best = null;
+  for (const w of ways) {
+    const g = w.geometry || []; if (g.length < 2 || !w.tags || !w.tags.highway) continue;
+    for (let i = 0; i < g.length - 1; i++) {
+      const a = [g[i].lat, g[i].lon], b = [g[i + 1].lat, g[i + 1].lon];
+      const kx = Math.cos(ap.p[0] * RAD) * 111320, ky = 111320;
+      const ax = (a[1] - ap.p[1]) * kx, ay = (a[0] - ap.p[0]) * ky, dx = (b[1] - a[1]) * kx, dy = (b[0] - a[0]) * ky, L2 = dx * dx + dy * dy;
+      const t = L2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2)) : 0, d = Math.hypot(ax + t * dx, ay + t * dy);
+      const df = Math.abs(angDiff(bearing(a, b), ap.hd));
+      if (d < 20 && (df < 50 || df > 130) && (!best || d < best.d)) best = { w, d, forward: df < 50 };
+    }
+  }
+  return best;
+}
+// Frase de voz: «el carril de la izquierda», «los dos carriles de la derecha», «el carril central»…
+function laneSpeech(lanes) {
+  const n = lanes.length, idx = lanes.map((l, i) => l.ok ? i : -1).filter(i => i >= 0), k = idx.length;
+  const num = ['', 'un', 'dos', 'tres', 'cuatro'][k] || String(k);
+  if (idx[0] === 0) return k === 1 ? 'el carril de la izquierda' : 'los ' + num + ' carriles de la izquierda';
+  if (idx[k - 1] === n - 1) return k === 1 ? 'el carril de la derecha' : 'los ' + num + ' carriles de la derecha';
+  return k === 1 ? 'el carril central' : 'los carriles centrales';
 }
 // ---- fin geometría ----
 
@@ -1302,6 +1355,27 @@ async function reroute(la, lo, acc) {
   finally { rerouting = false; }
 }
 
+// Carriles: al acercarte (<800 m) a una maniobra se pide a OpenStreetMap (Overpass) la vía de aproximación y su turn:lanes
+async function fetchLanes(rt, st) {
+  const ap = approachPoint(rt, st.way_points[0]);
+  const q = '[out:json][timeout:8];way(around:25,' + ap.p[0].toFixed(6) + ',' + ap.p[1].toFixed(6) + ')[highway];out tags geom;';
+  for (const url of ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter']) {
+    try {
+      const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 7000);
+      const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), signal: ctl.signal });
+      clearTimeout(tm);
+      if (!r.ok) continue;
+      const m = matchWay((await r.json()).elements || [], ap);
+      return m ? laneInfo(m.w.tags, m.forward, st.type) : null;
+    } catch (e) {}
+  }
+  return null;
+}
+function showLanes(info) {
+  const box = $('lanes');
+  box.hidden = !info; box.textContent = '';
+  if (info) info.forEach(l => { const d = document.createElement('span'); d.className = 'ln' + (l.ok ? ' ok' : ''); d.textContent = l.t.map(x => LANE_GLYPH[x] || '').join(''); box.appendChild(d); });
+}
 function navStep(la, lo, acc) {
   if (!route) { if (!rerouting && Date.now() - lastReroute > 10000) reroute(la, lo, acc); return; }
   const e = evalFix(route, la, lo, acc);
@@ -1319,11 +1393,18 @@ function navStep(la, lo, acc) {
     $('nic').textContent = ARROW[st.type] || '⬆';
     $('nd').textContent = fmt(e.stepDist);
     $('nt').textContent = st.instruction;
+    const rt = route; rt.lanes = rt.lanes || {};
+    if (LANE_OK[st.type] && e.stepDist < 800 && rt.lanes[e.si] === undefined) { // pide los carriles una sola vez por maniobra
+      rt.lanes[e.si] = null;
+      fetchLanes(rt, st).then(info => { rt.lanes[e.si] = info; if (route === rt && navOn) showLanes(info && LANE_OK[route.steps[e.si].type] ? info : null); }).catch(() => {});
+    }
+    const lanes = LANE_OK[st.type] && e.stepDist < 800 ? rt.lanes[e.si] : null;
+    showLanes(lanes);
     const lv = spoken[e.si] || 0;
     if (e.stepDist < 70 && lv < 2) { spoken[e.si] = 2; speak(st.instruction); }
     else if (e.stepDist >= 70 && e.stepDist < 350 && lv < 1) {
       spoken[e.si] = 1;
-      speak('En ' + sayDist(e.stepDist) + ', ' + st.instruction.charAt(0).toLowerCase() + st.instruction.slice(1));
+      speak('En ' + sayDist(e.stepDist) + ', ' + st.instruction.charAt(0).toLowerCase() + st.instruction.slice(1) + (lanes ? '. Usa ' + laneSpeech(lanes) : ''));
     }
   }
   const secs = route.total ? route.dur * e.left / route.total : 0;
@@ -1423,7 +1504,7 @@ function stopWatch() {
 }
 function stopNav(arrived) {
   navOn = false; freeOn = false; detour = false; offCount = 0; spoken = {}; softSeen = {};
-  setFree(null);
+  setFree(null); showLanes(null);
   if (!arrived && 'speechSynthesis' in window) { try { speechSynthesis.cancel(); } catch (e) {} }
   stopWatch();
   setRotation(null); // updBtns se llama dentro si cambia; por si no
@@ -1500,7 +1581,7 @@ themeAuto = (() => {
 })();
 if (ls.get('theme') === 'luz') themeAuto.start();
 
-const BUILD = '2026-12-02 · rumbo estable'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
+const BUILD = '2026-12-03 · indicador de carril'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
 $('ver').textContent = 'Versión: ' + BUILD;
 updBtns();
 setVoiceBtn();

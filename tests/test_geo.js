@@ -1,5 +1,5 @@
 const fs = require('fs'), assert = require('assert');
-const G = new Function(fs.readFileSync(__dirname + '/.build/geo.js', 'utf8') + '; return { hav, squares, buildRoute, project, evalFix, fmt, sayDist, bearing, angDiff, camerasAhead, sunAlt, offroadM, offroadPts, badSegs, nextHeading };')();
+const G = new Function(fs.readFileSync(__dirname + '/.build/geo.js', 'utf8') + '; return { hav, squares, buildRoute, project, evalFix, fmt, sayDist, bearing, angDiff, camerasAhead, sunAlt, offroadM, offroadPts, badSegs, nextHeading, parseLanes, lanesTag, laneInfo, approachPoint, matchWay, laneSpeech };')();
 const { hav, squares, buildRoute, evalFix, fmt, sayDist } = G;
 
 // Ruta sintética (formato ORS geojson): 2 km hacia el este, giro, 1 km hacia el norte. Puntos cada ~50 m.
@@ -145,4 +145,31 @@ console.log('TODOS LOS TESTS DE NAVEGACIÓN OK');
   r = nextHeading(90, 270, 200, 2); assert.deepStrictEqual(r, { head: 90, pend: 200 });        // otra lectura distinta: sigue retenido
   r = nextHeading(90, null, 270, 12); assert.strictEqual(r.head, 270);                       // a >8 m/s se acepta
   console.log('nextHeading: OK');
+}
+
+// Carriles
+{
+  const { parseLanes, lanesTag, laneInfo, approachPoint, matchWay, laneSpeech } = G;
+  assert.deepStrictEqual(parseLanes('left|through|through;right|'), [['left'], ['through'], ['through', 'right'], ['none']]);
+  const one = { highway: 'primary', oneway: 'yes', 'turn:lanes': 'left|through|through;right' };
+  let li = laneInfo(one, true, 0); assert.deepStrictEqual(li.map(l => l.ok), [true, false, false]);   // izquierda: solo el carril 'left'
+  li = laneInfo(one, true, 1); assert.deepStrictEqual(li.map(l => l.ok), [false, false, true]);       // derecha: el carril 'through;right'
+  assert.strictEqual(laneInfo(one, true, 6), null, 'recto: sin indicador');
+  assert.strictEqual(laneInfo(one, false, 0), null, 'contra el sentido de una vía de sentido único: nada');
+  assert.strictEqual(laneInfo({ highway: 'primary', 'turn:lanes': 'left|right' }, true, 0), null, 'doble sentido sin :forward es ambiguo');
+  const two = { highway: 'primary', 'turn:lanes:forward': 'through|right', 'turn:lanes:backward': 'left|through' };
+  assert.deepStrictEqual(laneInfo(two, true, 1).map(l => l.ok), [false, true]);
+  assert.deepStrictEqual(laneInfo(two, false, 0).map(l => l.ok), [true, false]);
+  assert.strictEqual(laneInfo({ oneway: 'yes', 'turn:lanes': 'right|right' }, true, 1), null, 'todos valen: sin indicador');
+  assert.strictEqual(laneSpeech([{ ok: true }, { ok: false }, { ok: false }]), 'el carril de la izquierda');
+  assert.strictEqual(laneSpeech([{ ok: false }, { ok: true }, { ok: true }]), 'los dos carriles de la derecha');
+  assert.strictEqual(laneSpeech([{ ok: false }, { ok: true }, { ok: false }]), 'el carril central');
+  // approachPoint / matchWay sobre la ruta sintética (hacia el este): vía en el mismo sentido, otra en sentido contrario y otra lejana
+  const ap = approachPoint(rt, iTurn); assert(Math.abs(ap.hd - 90) < 1 && hav(ap.p, at(2000)) > 25 && hav(ap.p, at(2000)) < 60, 'punto 30 m antes: ' + hav(ap.p, at(2000)));
+  const way = (name, dir, dy) => ({ tags: { highway: 'primary', name }, geometry: [-100, 100].map(m => ({ lat: lat0 + dy * my, lon: lon0 + (ap.p[1] - lon0) + (dir * m) * mx })) });
+  const ws = [way('lejos', 1, 60), way('igual', 1, 3), way('contraria', -1, 8)];
+  const mt = matchWay(ws, ap); assert.strictEqual(mt.w.tags.name, 'igual'); assert.strictEqual(mt.forward, true);
+  assert.strictEqual(matchWay([ws[2]], ap).forward, false);
+  assert.strictEqual(matchWay([ws[0]], ap), null);
+  console.log('carriles: OK');
 }

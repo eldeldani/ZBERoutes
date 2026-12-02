@@ -65,7 +65,7 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
   const ctx = await browser.newContext({ viewport: { width: 390, height: 780 }, acceptDownloads: true });
   const page = await ctx.newPage();
-  let altMode = 'ok', extraOn = false, trackMode = false; const resolverReqs = [], errors = [], reqs = [], acReqs = [], searchReqs = [];
+  let altMode = 'ok', extraOn = false, trackMode = false, lanesOn = false; const resolverReqs = [], errors = [], reqs = [], acReqs = [], searchReqs = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
   await page.addInitScript(INIT);
@@ -86,6 +86,13 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
       resolverReqs.push(u.searchParams.get('u'));
       if (/FALLA/.test(u.searchParams.get('u'))) return route.fulfill({ status: 502, headers: CORS, json: { error: 'Google respondió 404' } });
       return route.fulfill({ headers: CORS, json: { url: LONGURL } });
+    }
+    if (u.host === 'overpass-api.de') { // vía de aproximación con carriles, hacia el este, alrededor del punto pedido
+      const m = /around:25,([\d.]+),([\d.]+)/.exec(decodeURIComponent(rq.postData() || ''));
+      if (!m || !lanesOn) return route.fulfill({ headers: CORS, json: { elements: [] } });
+      const la = +m[1], lo = +m[2], mx = 1 / (111320 * Math.cos(la * Math.PI / 180));
+      return route.fulfill({ headers: CORS, json: { elements: [{ type: 'way', tags: { highway: 'primary', oneway: 'yes', 'turn:lanes': 'left|through|through;right' },
+        geometry: [-80, 80].map(d => ({ lat: la, lon: lo + d * mx })) }] } });
     }
     if (u.host === 'api.github.com') return route.fulfill({ headers: CORS, json: [{ name: KMLNAME }, { name: 'README.md' }] });
     if (u.host === 'cdnjs.cloudflare.com') {
@@ -219,6 +226,22 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   assert.strictEqual(await txt('nt'), 'Has llegado a tu destino');
   const rot = await page.evaluate(() => window.__markers.filter(m => m.isMe && !m.removed).pop().getElement().querySelector('.mer').style.transform);
   console.log('6) Flecha según el rumbo de la ruta (tramo norte):', rot); assert.strictEqual(rot, 'rotate(0deg)');
+
+  // CAR) Indicador de carril antes de una maniobra, con datos de OpenStreetMap (turn:lanes)
+  await page.evaluate(() => { spoken = {}; route.lanes = {}; });
+  lanesOn = true;
+  await emit(...at(1300), 8, 90, 12); await settle();   // a 700 m del giro a la izquierda: pide los carriles
+  await page.waitForSelector('#lanes:not([hidden]) .ln', { timeout: 4000 });
+  assert.deepStrictEqual(await page.$$eval('#lanes .ln', ns => ns.map(n => n.className.includes('ok'))), [true, false, false]);
+  assert.deepStrictEqual(await page.$$eval('#lanes .ln', ns => ns.map(n => n.textContent)), ['⬅', '⬆', '⬆➡']);
+  await emit(...at(1700), 8, 90, 12); await settle();   // a 300 m: aviso de voz con el carril
+  assert((await spoken()).some(t => /Usa el carril de la izquierda/.test(t)), 'voz: ' + JSON.stringify(await spoken()));
+  await emit(...at(2050), 8, 90, 12); await settle();   // pasado el giro: el indicador desaparece
+  assert.strictEqual(await page.isVisible('#lanes'), false);
+  lanesOn = false; await page.evaluate(() => { spoken = {}; route.lanes = {}; });
+  await emit(...at(1300), 8, 90, 12); await settle(); await emit(...at(1500), 8, 90, 12); await settle();
+  assert.strictEqual(await page.isVisible('#lanes'), false, 'sin datos de carriles no se muestra nada');
+  console.log('CAR1) Carriles: se piden a 800 m, se resalta el válido, avisa por voz y se oculta sin datos: OK');
 
   const before = reqs.length;
   await page.evaluate(() => window.__off += 25000);

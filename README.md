@@ -55,3 +55,7 @@ Sustituye o añade archivos en [`maps/`](maps/) (KML o KMZ con puntos). La app l
 Por defecto (interruptor «Solo asfalto» en Ajustes) la app descarta cualquier ruta con más de 30 m de pista, camino o superficie sin asfaltar (se ignoran los 150 m junto al origen y al destino). Pide a HeiGIT el tipo de vía y la superficie de cada tramo; si la mejor ruta los lleva, prueba las alternativas y, si todas los llevan, bloquea esos tramos con pequeños cuadrados de 12 m y vuelve a pedir la ruta (hasta 6 veces). Si no consigue una ruta limpia, da un error en vez de mostrarla. Los vados se evitan siempre.
 
 Limitaciones: depende de cómo esté etiquetado OpenStreetMap. Un camino sin superficie indicada no se detecta, y una carretera asfaltada mal etiquetada como pista puede provocar un rodeo o un «no hay ruta».
+
+## Indicador de carril
+
+A menos de 800 m de un giro, un desvío o una salida la app consulta OpenStreetMap (servicio Overpass, sin clave) por la etiqueta `turn:lanes` de la vía por la que llegas. Si hay datos, muestra bajo la instrucción los carriles con una flecha cada uno y resalta los válidos para tu maniobra; a unos 350 m lo dice también por voz («Usa el carril de la izquierda»). Si la vía no tiene carriles etiquetados, o todos valen, no muestra nada. Limitaciones: depende de que el mapa tenga los carriles etiquetados (más completo en ciudades grandes que en carreteras comarcales); la ruta no indica carriles por sí sola, y en vías de doble sentido solo se usan las etiquetas `:forward` o `:backward`.
