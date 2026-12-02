@@ -31,6 +31,7 @@ button{font:inherit;border:0;border-radius:12px;cursor:pointer;-webkit-tap-highl
 #map{position:absolute;inset:0;background:var(--bg)}
 body.rot #map{transition:transform .6s linear}
 body.rot .leaflet-control-container{display:none}
+body.rot #mapwrap,body.rot #map{touch-action:none}
 .fav-icon>*{transform:rotate(var(--ur,0deg));transition:transform .6s linear}
 .mapbtn{width:46px;height:46px;border-radius:50%;background:var(--bg);color:var(--fg);border:1px solid var(--chip);box-shadow:0 1px 6px #0006;font-size:20px;padding:0}
 #compass,#zctl,#attr,#tilt,#vbtn{display:none;position:absolute;z-index:1000}
@@ -1494,6 +1495,7 @@ function startWatch() {
   return true;
 }
 function stopWatch() {
+  clearTimeout(rcTimer);
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
   watchId = null;
   if (me) { me.remove(); meAcc.remove(); me = meAcc = null; }
@@ -1525,7 +1527,7 @@ $('go').onclick = () => {
   if (me) { map.setView(me.getLatLng(), 17); }
 };
 $('follow').onclick = () => { // "Centrar": vuelve a centrarse en ti tras arrastrar el mapa
-  following = true; if (me) map.panTo(me.getLatLng());
+  clearTimeout(rcTimer); following = true; if (me) map.panTo(me.getLatLng());
   updBtns();
 };
 $('free').onclick = () => {
@@ -1540,7 +1542,53 @@ $('free').onclick = () => {
   if (me) map.setView(me.getLatLng(), 17);
 };
 // Si arrastras el mapa deja de centrarse en ti; el botón pasa a "Centrar"
-map.on('dragstart', () => { if (watchId !== null) { following = false; updBtns(); } });
+// Mover el mapa a mano durante la navegación: aparece «Centrar» y a los 5 s sin tocarlo vuelve solo a ti
+let rcTimer = 0;
+function armRecenter() {
+  clearTimeout(rcTimer);
+  rcTimer = setTimeout(() => {
+    if (!(navOn || freeOn) || following) return;
+    if (ptrs.size) return armRecenter(); // aún con los dedos puestos
+    following = true; if (me) map.panTo(me.getLatLng()); updBtns();
+  }, 5000);
+}
+function userMoved() {
+  if (watchId === null) return;
+  following = false; updBtns(); armRecenter();
+}
+map.on('dragstart', userMoved);
+// Con el mapa girado/inclinado Leaflet no sabe arrastrarlo (los ejes están girados): se hace aquí, deshaciendo inclinación y giro.
+// Un dedo = arrastrar; dos dedos = zoom (de uno en uno al pasar de ~0,6 niveles de pellizco).
+const ptrs = new Map();
+let pinchAcc = 0, pinchD = 0, dragged = false;
+const ptrDist = () => { const [a, b] = [...ptrs.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+wrapEl.addEventListener('pointerdown', e => {
+  if (e.target.closest('button,select,input,a')) return;
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY }); dragged = false;
+  if (ptrs.size === 2) { pinchD = ptrDist(); pinchAcc = 0; }
+  try { wrapEl.setPointerCapture(e.pointerId); } catch (_) {}
+});
+wrapEl.addEventListener('pointermove', e => {
+  const q = ptrs.get(e.pointerId); if (!q) return;
+  const dx = e.clientX - q.x, dy = e.clientY - q.y; q.x = e.clientX; q.y = e.clientY;
+  if (ptrs.size >= 2) {
+    userMoved();
+    if (!rotOn) return; // sin giro, Leaflet hace el zoom con dos dedos él solo
+    const d = ptrDist(); if (pinchD > 0 && d > 0) pinchAcc += Math.log2(d / pinchD); pinchD = d;
+    while (pinchAcc >= 0.6) { map.zoomIn(); pinchAcc -= 1; }
+    while (pinchAcc <= -0.6) { map.zoomOut(); pinchAcc += 1; }
+    return;
+  }
+  if (!rotOn) return; // sin giro, Leaflet arrastra él solo
+  if (!dragged && Math.hypot(q.x - q.sx, q.y - q.sy) < 8) return; // un toque no es un arrastre
+  dragged = true; userMoved();
+  const T = tiltOn ? TILT * RAD : 0, a = rotCum * RAD, sy = dy / Math.cos(T);
+  const cx = dx * Math.cos(a) - sy * Math.sin(a), cy = dx * Math.sin(a) + sy * Math.cos(a);
+  map.panBy([-cx, -cy], { animate: false });
+});
+const ptrEnd = e => { ptrs.delete(e.pointerId); if (ptrs.size === 1) { pinchAcc = 0; } if (!ptrs.size && !following) armRecenter(); };
+wrapEl.addEventListener('pointerup', ptrEnd);
+wrapEl.addEventListener('pointercancel', ptrEnd);
 
 // ---- Tema según la luz: sensor de luz si el navegador lo da; si no, amanecer/atardecer en tu posición ----
 themeAuto = (() => {
@@ -1581,7 +1629,7 @@ themeAuto = (() => {
 })();
 if (ls.get('theme') === 'luz') themeAuto.start();
 
-const BUILD = '2026-12-03 · indicador de carril'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
+const BUILD = '2026-12-03 · mapa movible en navegación'; // sube este texto en cada cambio: sirve para comprobar que ves la última versión
 $('ver').textContent = 'Versión: ' + BUILD;
 updBtns();
 setVoiceBtn();

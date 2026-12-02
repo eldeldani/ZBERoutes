@@ -20,7 +20,7 @@ const LSTUB = `(function(){
   L.popup = () => { window.__popups++; return chain(); };
   L.control = { zoom: chain };
   L.circle = () => { const o = chain(); o.setLatLng = () => o; o.setRadius = () => o; o.remove = () => {}; return o; };
-  L.map = () => { const m = chain(); window.__lock = []; ['dragging','touchZoom','doubleClickZoom','scrollWheel'].forEach(k => m[k] = { enable: () => window.__lock.push(k + ':on'), disable: () => window.__lock.push(k + ':off') }); m.zoomIn = () => { window.__zoom = (window.__zoom || 0) + 1; }; m.zoomOut = () => { window.__zoom = (window.__zoom || 0) - 1; }; m.getCenter = () => ({ lat: 41.39, lng: 2.17 });
+  L.map = () => { const m = chain(); window.__lock = []; ['dragging','touchZoom','doubleClickZoom','scrollWheel'].forEach(k => m[k] = { enable: () => window.__lock.push(k + ':on'), disable: () => window.__lock.push(k + ':off') }); m.zoomIn = () => { window.__zoom = (window.__zoom || 0) + 1; }; m.zoomOut = () => { window.__zoom = (window.__zoom || 0) - 1; }; m.getCenter = () => ({ lat: 41.39, lng: 2.17 }); window.__pans = []; m.panBy = (v, o) => { window.__pans.push(v); return m; };
     m.setView = (ll, z) => { window.__views.push([ll, z]); return m; };
     m.on = (ev, fn) => { window.__h[ev] = fn; return m; }; return m; };
   L.marker = (ll, opts) => { const el = document.createElement('div'); el.innerHTML = '<div class="mer"><svg><path class="hd"></path></svg></div>';
@@ -242,6 +242,24 @@ const at = (m, off = 0) => { const mx = 1 / (111320 * Math.cos(START.lat * Math.
   await emit(...at(1300), 8, 90, 12); await settle(); await emit(...at(1500), 8, 90, 12); await settle();
   assert.strictEqual(await page.isVisible('#lanes'), false, 'sin datos de carriles no se muestra nada');
   console.log('CAR1) Carriles: se piden a 800 m, se resalta el válido, avisa por voz y se oculta sin datos: OK');
+
+  // MV) Mover el mapa a mano en navegación: arrastre y pellizco con el mapa girado, botón Centrar y vuelta automática a los 5 s
+  const fvis2 = () => page.$eval('#follow', e => getComputedStyle(e).display !== 'none');
+  assert.strictEqual(await fvis2(), false);
+  await page.evaluate(() => { window.__pans.length = 0; });
+  await page.mouse.move(200, 300); await page.mouse.down(); await page.mouse.move(230, 300, { steps: 3 }); await page.mouse.move(260, 300, { steps: 3 }); await page.mouse.up();
+  const pn = await page.evaluate(() => window.__pans.reduce((a, v) => [a[0] + v[0], a[1] + v[1]], [0, 0]));
+  assert(pn[0] > -1 && pn[0] < 1 && Math.abs(pn[1] + 60 / Math.cos(0)) < 2, 'arrastrar 60 px a la derecha con el mapa mirando al este: ' + JSON.stringify(pn));
+  assert.strictEqual(await fvis2(), true); assert.strictEqual(await txt('follow'), '🎯Centrar');
+  const z0 = await page.evaluate(() => window.__zoom || 0);
+  await page.evaluate(() => { const w = document.getElementById('mapwrap'), ev = (t, id, x) => w.dispatchEvent(new PointerEvent(t, { pointerId: id, clientX: x, clientY: 300, bubbles: true }));
+    ev('pointerdown', 11, 100); ev('pointerdown', 12, 200); [250, 300, 350, 400].forEach(x => ev('pointermove', 12, x)); ev('pointerup', 12, 400); ev('pointerup', 11, 100); });
+  assert((await page.evaluate(() => window.__zoom || 0)) - z0 >= 1, 'pellizco hacia fuera: zoom in');
+  await page.waitForTimeout(5400);
+  assert.strictEqual(await fvis2(), false, 'a los 5 s vuelve a centrarse y se oculta Centrar');
+  await page.mouse.move(200, 300); await page.mouse.down(); await page.mouse.move(240, 330, { steps: 4 }); await page.mouse.up();
+  assert.strictEqual(await fvis2(), true); await page.click('#follow'); assert.strictEqual(await fvis2(), false, 'el botón centra al momento');
+  console.log('MV1) Arrastre y pellizco con el mapa girado; Centrar aparece al moverlo y vuelve solo a los 5 s: OK');
 
   const before = reqs.length;
   await page.evaluate(() => window.__off += 25000);

@@ -59,3 +59,7 @@ Limitaciones: depende de cómo esté etiquetado OpenStreetMap. Un camino sin sup
 ## Indicador de carril
 
 A menos de 800 m de un giro, un desvío o una salida la app consulta OpenStreetMap (servicio Overpass, sin clave) por la etiqueta `turn:lanes` de la vía por la que llegas. Si hay datos, muestra bajo la instrucción los carriles con una flecha cada uno y resalta los válidos para tu maniobra; a unos 350 m lo dice también por voz («Usa el carril de la izquierda»). Si la vía no tiene carriles etiquetados, o todos valen, no muestra nada. Limitaciones: depende de que el mapa tenga los carriles etiquetados (más completo en ciudades grandes que en carreteras comarcales); la ruta no indica carriles por sí sola, y en vías de doble sentido solo se usan las etiquetas `:forward` o `:backward`.
+
+## Mover el mapa durante la navegación
+
+Con el mapa orientado a tu marcha puedes arrastrarlo con un dedo y hacer zoom con dos (el pellizco cambia el zoom de nivel en nivel). En cuanto lo mueves aparece **Centrar**; si no lo tocas durante 5 segundos, el mapa vuelve solo a tu posición (el zoom que dejaste se mantiene). Con el norte arriba el arrastre y el zoom son los normales de Leaflet y también activan Centrar.
